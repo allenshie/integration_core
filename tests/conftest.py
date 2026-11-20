@@ -7,15 +7,12 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = PROJECT_ROOT / "src"
-SMART_WORKFLOW_ROOT = Path(__file__).resolve().parents[3] / "smart-workflow"
 
+# 【重要節點：只加入本專案原始碼；smart-workflow 一律用 uv.lock 安裝的版本】
+# 專案外的同層 checkout 不受版本控管，放進來會讓測試用到和 lock 不同的版本。
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
-if str(SMART_WORKFLOW_ROOT) not in sys.path:
-    sys.path.insert(0, str(SMART_WORKFLOW_ROOT))
 
 for module_name in list(sys.modules):
     if module_name == "integration" or module_name.startswith("integration."):
-        sys.modules.pop(module_name)
-    if module_name == "smart_workflow" or module_name.startswith("smart_workflow."):
         sys.modules.pop(module_name)
