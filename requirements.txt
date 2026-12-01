@@ -3,7 +3,8 @@ numpy==1.26
 pydantic>=2.0
 PyYAML>=6.0
 python-dotenv>=0.21.0
+loguru>=0.7.3
 paho-mqtt>=1.6.1
-git+https://github.com/allenshie/smart-workflow.git@39134386064e85be54ed47e1cf2b767cb6cdf7ac
-MCMOT @ git+ssh://git@github.com/ChenPingChen/MCMOT.git@20d4c930f3c95ff7f26bc305432b66ac2192b091
+git+https://github.com/allenshie/smart-workflow.git@3d211114c594b55b4f919c6a772cdddf0d98761a
+MCMOT @ git+ssh://git@github.com/ChenPingChen/MCMOT.git@9b0a04be1e79e02b382d7dbcb71c6b70bd9edfa5
 smart-messaging-core==0.1.3
