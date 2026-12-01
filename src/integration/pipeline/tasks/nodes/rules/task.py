@@ -12,6 +12,7 @@ from .engine import BaseRuleEngine, DefaultRuleEngine, RuleEngineResult, load_ru
 
 class RuleEvaluationTask(QuietTaskBase):
     name = "rule_evaluation"
+    health_node = "rules"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         cfg = getattr(context.config, "rules", None) if context else None
@@ -41,12 +42,13 @@ class RuleEvaluationTask(QuietTaskBase):
                 "failed": 0,
             },
         )
+        self.set_metric("warnings", len(warning_events))
         total = summary.get("total", 0)
         context.logger.debug(
             f"完成節點：違規/作業規則判定{detail_suffix}，全域物件總數 {total}",
         )
         result_payload = engine_result.task_payload if engine_result and engine_result.task_payload else {"global_objects": total}
-        return TaskResult(status="rules_done", payload=result_payload)
+        return TaskResult(status="success", payload=result_payload)
 
     def _init_engine(self, cfg, context: TaskContext | None) -> BaseRuleEngine:
         engine_path = getattr(cfg, "engine_class", None) if cfg else None

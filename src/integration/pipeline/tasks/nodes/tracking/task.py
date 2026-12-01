@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from smart_workflow import TaskContext, TaskResult
+from smart_workflow import FatalTaskError, TaskContext, TaskResult
 
 from integration.pipeline.tasks.base import QuietTaskBase
 from integration.pipeline.tasks.summary import (
@@ -18,6 +18,7 @@ from integration.visualization import GlobalMapRenderer, OverlayResult
 
 class MCMOTTask(QuietTaskBase):
     name = "mc_mot"
+    health_node = "mcmot"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         self._engine: MCMOTEngine | None = None
@@ -29,8 +30,16 @@ class MCMOTTask(QuietTaskBase):
             if not _is_mcmot_failed_state(exc):
                 raise
             # 【重要節點：MCMOT 失效狀態】MCMOT 遇到非預期錯誤後拒絕所有後續呼叫，
-            # 外層 runner 只會不斷重試；結束程序（exit code 1）交給容器重啟。
-            # SystemExit 不是 Exception，不會被 pipeline 與 runner 的 except Exception 攔下。
+            # 外層 runner 只會不斷重試，必須重啟程序。
+            # - 啟用健康回報：拋 FatalTaskError，由回報執行緒判斷為無法恢復並以代碼 70 結束
+            #   （觀察模式只寫 CRITICAL、不結束）。
+            # - 停用健康回報：結束程序（exit code 1）交給容器重啟。SystemExit 不是
+            #   Exception，不會被 pipeline 與 runner 的 except Exception 攔下。
+            if getattr(getattr(context, "health", None), "enabled", False):
+                context.logger.error(
+                    f"MC-MOT 已進入失效狀態，交由健康回報判斷為無法恢復：{exc}；首次錯誤：{exc.__cause__!r}"
+                )
+                raise FatalTaskError("mcmot_failed", f"MC-MOT 已進入失效狀態：{exc}") from exc
             context.logger.error(f"MC-MOT 已進入失效狀態，結束程序等待重啟：{exc}；首次錯誤：{exc.__cause__!r}")
             raise SystemExit(1) from exc
 
@@ -67,7 +76,7 @@ class MCMOTTask(QuietTaskBase):
             context.set_resource("mc_mot_tracked", [])
             context.set_resource("mc_mot_global_objects", [])
             return TaskResult(
-                status="mc_mot_skipped",
+                status="skipped",
                 payload={
                     "events": processed_events,
                     "snapshot_objects": None,
@@ -167,7 +176,16 @@ class MCMOTTask(QuietTaskBase):
                 "reason": _matching_reason(result),
             }
         )
-        return TaskResult(status="mc_mot_done" if result.success else "mc_mot_failed", payload=payload)
+        if not result.success:
+            self.set_metric("tracked", len(result.tracked_objects))
+            self.set_metric("global_objects", len(result.global_objects))
+            return TaskResult(status="failed", payload=payload, reason=payload["reason"])
+        if not result.matching_performed:
+            # cadence 未到：只做 lifecycle maintenance，不算成功。
+            return TaskResult(status="skipped", payload=payload)
+        self.set_metric("tracked", len(result.tracked_objects))
+        self.set_metric("global_objects", len(result.global_objects))
+        return TaskResult(status="success", payload=payload)
 
     def _store_cycle_stats(
         self,

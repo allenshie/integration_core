@@ -16,9 +16,11 @@ from .engine import (
 
 class EventDispatchTask(QuietTaskBase):
     name = "event_dispatch"
+    health_node = "dispatch"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         self._engine: BaseEventDispatchEngine | None = None
+        self._failed_total = 0
 
     def run(self, context: TaskContext) -> TaskResult:
         if self._engine is None:
@@ -55,7 +57,19 @@ class EventDispatchTask(QuietTaskBase):
         }
         if result.details:
             payload["details"] = result.details
-        return TaskResult(status="event_dispatch_done", payload=payload)
+        self._failed_total += max(int(result.failed or 0), 0)
+        self.set_metric("dispatched", result.dispatched)
+        self.set_metric("skipped", result.skipped)
+        self.set_metric("failed", result.failed)
+        self.set_metric("failed_total", self._failed_total)
+        if result.failed > 0:
+            return TaskResult(
+                status="failed",
+                payload=payload,
+                reason="dispatch_failed",
+                message=f"{result.failed}/{len(events)}",
+            )
+        return TaskResult(status="success", payload=payload)
 
     def _init_engine(self, cfg, context: TaskContext | None) -> BaseEventDispatchEngine:
         engine_path = getattr(cfg, "engine_class", None) if cfg else None

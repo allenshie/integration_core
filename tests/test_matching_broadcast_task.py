@@ -60,7 +60,7 @@ def test_matching_broadcast_task_skips_when_disabled() -> None:
 
     result = MatchingBroadcastTask().run(context)
 
-    assert result.status == "matching_broadcast_skipped"
+    assert result.status == "skipped"
     assert context.get_resource("messaging_client").calls == []
 
 
@@ -76,7 +76,7 @@ def test_matching_broadcast_task_accepts_independent_edge_batch_identity() -> No
 
     result = MatchingBroadcastTask().run(context)
 
-    assert result.status == "matching_broadcast_done"
+    assert result.status == "success"
     assert result.payload["session_id"].startswith("app-")
     assert result.payload["frame_seq"] == 1
     assert result.payload["dispatched"] == 1
@@ -122,7 +122,7 @@ def test_matching_broadcast_task_uses_successful_mcmot_identity_without_edge_eve
 
     result = MatchingBroadcastTask().run(context)
 
-    assert result.status == "matching_broadcast_done"
+    assert result.status == "success"
     assert result.payload["dispatched"] == 1
     assert result.payload["failed"] == 0
     assert len(context.get_resource("messaging_client").calls) == 1
@@ -138,7 +138,7 @@ def test_matching_broadcast_task_rejects_empty_input_without_mcmot_identity(capl
     with caplog.at_level("WARNING", logger="matching-broadcast-test"):
         result = MatchingBroadcastTask().run(context)
 
-    assert result.status == "matching_broadcast_failed"
+    assert result.status == "failed"
     assert result.payload["reason"] == "missing_batch_identity"
     assert result.payload["failed"] == 1
     assert "missing_batch_identity" in caplog.text
@@ -203,7 +203,7 @@ def test_matching_broadcast_task_publishes_and_records_v2_snapshot(tmp_path) -> 
 
     result = MatchingBroadcastTask().run(context)
 
-    assert result.status == "matching_broadcast_done"
+    assert result.status == "success"
     assert result.payload["session_id"].startswith("app-")
     assert result.payload["frame_seq"] == 1
     assert result.payload["dispatched"] == 1

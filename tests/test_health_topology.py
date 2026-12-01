@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+from loguru import logger
+from smart_workflow import BaseTask, TaskContext, TaskResult
+
+from integration.pipeline.tasks.pipelines import MCMOTPipelineTask
+from integration.runtime.health_settings import HealthSettings
+from integration.runtime.health_topology import (
+    PHASE_NODE,
+    HealthNodeSpec,
+    build_health_monitor,
+    collect_topology,
+    derive_stale_after,
+    resolve_nodes,
+)
+
+MCMOT_CLASS = "integration.pipeline.tasks.pipelines:MCMOTPipelineTask"
+
+
+class PipelineWithoutNodes(BaseTask):
+    name = "plain"
+
+    def run(self, context):  # noqa: ANN001
+        return TaskResult()
+
+
+class PipelineA(BaseTask):
+    name = "a"
+
+    @classmethod
+    def health_nodes(cls, config):  # noqa: ANN001
+        return [
+            HealthNodeSpec("load", "載入", stuck_after_s=5.0),
+            HealthNodeSpec("rules", "規則", upstream=("load",), stuck_after_s=20.0),
+        ]
+
+
+class PipelineSameRules(BaseTask):
+    name = "b"
+
+    @classmethod
+    def health_nodes(cls, config):  # noqa: ANN001
+        return [
+            HealthNodeSpec("other", "其他", stuck_after_s=5.0),
+            HealthNodeSpec("rules", "規則", upstream=("load",), stuck_after_s=20.0),
+        ]
+
+
+class PipelineConflictingRules(BaseTask):
+    name = "c"
+
+    @classmethod
+    def health_nodes(cls, config):  # noqa: ANN001
+        return [HealthNodeSpec("rules", "規則", upstream=("other",), stuck_after_s=20.0)]
+
+
+@pytest.fixture
+def loguru_messages():
+    messages: list[str] = []
+    handler_id = logger.add(lambda message: messages.append(str(message)), level="DEBUG")
+    yield messages
+    logger.remove(handler_id)
+
+
+def _config(schedule_path=None, **overrides):
+    values = dict(
+        pipeline_schedule_path=str(schedule_path) if schedule_path else None,
+        loop_interval_seconds=5.0,
+        mcmot_enabled=True,
+        format_task=SimpleNamespace(enabled=True),
+        matching_broadcast=SimpleNamespace(enabled=False),
+        phase_messaging=SimpleNamespace(enabled=True),
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _schedule(tmp_path, pipelines: dict[str, str], phases: dict[str, str]):
+    path = tmp_path / "schedule.json"
+    path.write_text(
+        json.dumps(
+            {
+                "pipelines": {name: {"class": cls} for name, cls in pipelines.items()},
+                "phases": {phase: {"pipeline": pipeline} for phase, pipeline in phases.items()},
+            }
+        )
+    )
+    return path
+
+
+def _context(config) -> TaskContext:
+    return TaskContext(logger=logging.getLogger("health-topology-test"), config=config, monitor=None)
+
+
+def _by_id(nodes):
+    return {node.node_id: node for node in nodes}
+
+
+def test_mcmot_pipeline_declares_its_nodes() -> None:
+    nodes = _by_id(MCMOTPipelineTask.health_nodes(_config()))
+
+    assert list(nodes) == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
+    assert {node.lane for node in nodes.values()} == {"main"}
+    assert nodes["ingest"].upstream == ()
+    assert nodes["ingest"].dependencies == (("edge_events", "edge_events"),)
+    assert nodes["ingest"].stale_reason == "no_edge_events"
+    assert nodes["mcmot"].upstream == ("ingest",)
+    assert nodes["matching"].upstream == ("mcmot",)
+    assert nodes["matching"].enabled is False
+    assert nodes["matching"].dependencies == ()
+    assert nodes["format"].upstream == ("mcmot",)
+    assert nodes["rules"].upstream == ("format",)
+    assert nodes["dispatch"].upstream == ("rules",)
+    assert {node_id: node.stuck_after_s for node_id, node in nodes.items()} == {
+        "ingest": 10.0,
+        "mcmot": 20.0,
+        "matching": 10.0,
+        "format": 10.0,
+        "rules": 20.0,
+        "dispatch": 60.0,
+    }
+    assert all(node.stale_after_s is None for node in nodes.values())
+
+
+def test_mcmot_pipeline_nodes_follow_feature_flags() -> None:
+    config = _config(
+        mcmot_enabled=False,
+        format_task=SimpleNamespace(enabled=False),
+        matching_broadcast=SimpleNamespace(enabled=True),
+    )
+    nodes = _by_id(MCMOTPipelineTask.health_nodes(config))
+
+    assert nodes["mcmot"].enabled is False
+    assert nodes["format"].enabled is False
+    assert nodes["rules"].upstream == ("mcmot",)
+    assert nodes["matching"].enabled is True
+    assert nodes["matching"].dependencies == (("matching_broadcast", "matching_broadcast"),)
+
+
+def test_collect_topology_reads_the_schedule_without_instances(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+
+    topology = collect_topology(_config(path))
+
+    assert list(topology.nodes) == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
+    assert topology.phase_nodes == {"working": frozenset(topology.nodes)}
+
+
+def test_collect_topology_registers_identical_nodes_once(tmp_path) -> None:
+    path = _schedule(
+        tmp_path,
+        {"a": f"{__name__}:PipelineA", "b": f"{__name__}:PipelineSameRules"},
+        {"day": "a", "night": "b"},
+    )
+
+    topology = collect_topology(_config(path))
+
+    assert list(topology.nodes) == ["load", "rules", "other"]
+    assert topology.phase_nodes == {
+        "day": frozenset({"load", "rules"}),
+        "night": frozenset({"other", "rules"}),
+    }
+
+
+def test_collect_topology_rejects_conflicting_definitions(tmp_path) -> None:
+    path = _schedule(
+        tmp_path,
+        {"a": f"{__name__}:PipelineA", "c": f"{__name__}:PipelineConflictingRules"},
+        {"day": "a", "night": "c"},
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        collect_topology(_config(path))
+
+    assert "rules" in str(excinfo.value)
+
+
+def test_pipeline_without_health_nodes_contributes_nothing(tmp_path, loguru_messages) -> None:
+    path = _schedule(
+        tmp_path,
+        {"plain": f"{__name__}:PipelineWithoutNodes"},
+        {"working": "plain", "other": "plain"},
+    )
+
+    topology = collect_topology(_config(path))
+
+    assert topology.nodes == {}
+    assert topology.phase_nodes == {"working": frozenset(), "other": frozenset()}
+    infos = [line for line in loguru_messages if "INFO" in line and "PipelineWithoutNodes" in line]
+    assert len(infos) == 1
+
+
+def test_collect_topology_skips_pipelines_disabled_by_env(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "schedule.json"
+    path.write_text(
+        json.dumps(
+            {
+                "pipelines": {
+                    "a": {"class": f"{__name__}:PipelineA", "enabled_env": "TEST_PIPELINE_A_ENABLED"},
+                    "b": {"class": f"{__name__}:PipelineSameRules"},
+                },
+                "phases": {"working": "b"},
+            }
+        )
+    )
+    monkeypatch.setenv("TEST_PIPELINE_A_ENABLED", "0")
+
+    topology = collect_topology(_config(path))
+
+    assert list(topology.nodes) == ["other", "rules"]
+
+
+def test_derive_stale_after() -> None:
+    assert derive_stale_after(1.0, None) == 10.0
+    assert derive_stale_after(5.0, None) == 15.0
+    assert derive_stale_after(0.0, None) == 10.0
+    assert derive_stale_after(5.0, 42.0) == 42.0
+
+
+def test_resolve_nodes_adds_phase_node_and_main_loop_stale(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, loop_interval_seconds=6.0)
+    context = _context(config)
+    settings = HealthSettings.from_env({})
+
+    nodes = _by_id(resolve_nodes(context, settings, collect_topology(config)))
+
+    assert list(nodes)[-1] == PHASE_NODE
+    phase = nodes[PHASE_NODE]
+    assert phase.lane == "control"
+    assert phase.upstream == ()
+    assert phase.stuck_after_s == 10.0
+    assert phase.stale_after_s == 18.0
+    assert phase.enabled is True
+    assert set(phase.dependencies) == {"phase_publish"}
+    assert all(node.stale_after_s == 18.0 for node in nodes.values())
+
+    override = HealthSettings.from_env({"INTEGRATION_HEALTH_STALE_AFTER_SECONDS": "40"})
+    nodes = _by_id(resolve_nodes(context, override, collect_topology(config)))
+    assert all(node.stale_after_s == 40.0 for node in nodes.values())
+
+
+def test_phase_node_has_no_dependency_when_broadcast_is_disabled(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, phase_messaging=SimpleNamespace(enabled=False))
+
+    nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
+
+    assert nodes[PHASE_NODE].dependencies == {}
+
+
+def test_route_dependencies_use_messaging_client(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path)
+    context = _context(config)
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+    check = nodes["ingest"].dependencies["edge_events"]
+
+    assert check() is None  # 還沒有 messaging client
+
+    calls: list[str] = []
+
+    def is_connected(route):  # noqa: ANN001
+        calls.append(route)
+        return {"edge_events": False, "phase_publish": True}[route]
+
+    context.set_resource("messaging_client", SimpleNamespace(is_connected=is_connected))
+    assert check() is False
+    assert nodes[PHASE_NODE].dependencies["phase_publish"]() is True
+    assert calls == ["edge_events", "phase_publish"]
+
+    def broken(route):  # noqa: ANN001
+        raise RuntimeError("boom")
+
+    context.set_resource("messaging_client", SimpleNamespace(is_connected=broken))
+    assert check() is None
+    context.set_resource("messaging_client", SimpleNamespace(is_connected=lambda route: "yes"))
+    assert check() is None
+
+
+def test_enabled_follows_the_current_phase(tmp_path) -> None:
+    path = _schedule(
+        tmp_path,
+        {"a": f"{__name__}:PipelineA", "b": f"{__name__}:PipelineSameRules"},
+        {"day": "a", "night": "b"},
+    )
+    config = _config(path)
+    context = _context(config)
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+    load_enabled = nodes["load"].enabled
+    rules_enabled = nodes["rules"].enabled
+
+    assert nodes[PHASE_NODE].enabled is True
+    assert load_enabled() is True  # phase 未知
+    context.set_resource("phase_task_state", {"last_phase": None})
+    assert load_enabled() is True
+    context.set_resource("phase_task_state", {"last_phase": "day"})
+    assert load_enabled() is True
+    assert rules_enabled() is True
+    context.set_resource("phase_task_state", {"last_phase": "night"})
+    assert load_enabled() is False
+    assert rules_enabled() is True
+    context.set_resource("phase_task_state", {"last_phase": "not-in-schedule"})
+    assert load_enabled() is True
+
+
+def test_enabled_false_from_pipeline_stays_false(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, mcmot_enabled=False)
+    context = _context(config)
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert nodes["mcmot"].enabled is False
+    assert nodes["ingest"].enabled() is True
+
+
+def test_enabled_callable_errors_do_not_disable(tmp_path) -> None:
+    path = _schedule(tmp_path, {"a": f"{__name__}:PipelineA"}, {"day": "a"})
+    config = _config(path)
+
+    class BrokenContext(TaskContext):
+        def get_resource(self, key):  # noqa: ANN001
+            if key == "phase_task_state":
+                raise RuntimeError("broken")
+            return super().get_resource(key)
+
+    context = BrokenContext(logger=logging.getLogger("x"), config=config, monitor=None)
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert nodes["load"].enabled() is True
+
+
+def test_extra_dependencies_are_merged(tmp_path, loguru_messages) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path)
+    context = _context(config)
+
+    def board_down():
+        raise RuntimeError("board check failed")
+
+    context.set_resource(
+        "health_extra_dependencies",
+        {
+            "dispatch": {"board": lambda: False, "board_raw": board_down},
+            "no-such-node": {"x": lambda: True},
+        },
+    )
+
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert set(nodes["dispatch"].dependencies) == {"board", "board_raw"}
+    assert nodes["dispatch"].dependencies["board"]() is False
+    assert nodes["dispatch"].dependencies["board_raw"]() is None
+    assert any("WARNING" in line and "no-such-node" in line for line in loguru_messages)
+
+
+def test_build_health_monitor_registers_lanes_and_nodes(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path)
+    context = _context(config)
+    settings = HealthSettings.from_env(
+        {"INTEGRATION_HEALTH_SERVICE": "integration", "INTEGRATION_HEALTH_INSTANCE": "unit-host"}
+    )
+
+    monitor = build_health_monitor(context, settings, collect_topology(config))
+    monitor.evaluate_once()
+    topology = monitor.topology()
+
+    assert topology["service"] == "integration"
+    assert topology["instance"] == "unit-host"
+    lanes = {lane["id"]: lane for lane in topology["lanes"]}
+    assert lanes["main"]["sequential"] is True
+    assert lanes["main"]["nodes"] == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
+    assert lanes["control"]["nodes"] == [PHASE_NODE]
+    nodes = {node["id"]: node for node in topology["nodes"]}
+    assert nodes["ingest"]["dependencies"] == ["edge_events"]
+    assert nodes[PHASE_NODE]["dependencies"] == ["phase_publish"]

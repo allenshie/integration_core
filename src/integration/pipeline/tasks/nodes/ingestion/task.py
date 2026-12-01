@@ -11,6 +11,7 @@ from .engine import BaseIngestionEngine, DefaultIngestionEngine, load_ingestion_
 
 class IngestionTask(QuietTaskBase):
     name = "ingestion"
+    health_node = "ingest"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         self._engine: BaseIngestionEngine | None = None
@@ -69,8 +70,14 @@ class IngestionTask(QuietTaskBase):
             f"丟棄 {result.dropped} 筆，重複 {result.duplicate_count} 筆，"
             f"new={result.has_new_data}）",
         )
+        self.set_metric("raw", result.raw_count)
+        self.set_metric("accepted", len(result.events))
+        self.set_metric("dropped", result.dropped)
+        self.set_metric("duplicates", result.duplicate_count)
+        self.set_metric("cameras", len(result.dirty_camera_ids))
         return TaskResult(
-            status="ingestion_done",
+            # 有新事件才算成功；沒有新事件記為 skipped，持續沒有新事件就會 stale。
+            status="success" if result.has_new_data else "skipped",
             payload={
                 "events": len(result.events),
                 "raw": result.raw_count,

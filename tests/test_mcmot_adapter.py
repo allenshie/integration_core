@@ -172,7 +172,7 @@ def test_mcmot_task_skips_without_external_package_when_disabled() -> None:
     task = MCMOTTask()
     result = task.execute(context)
 
-    assert result.status == "mc_mot_skipped"
+    assert result.status == "skipped"
     assert context.get_resource("mc_mot_tracked") == []
     assert context.get_resource("mc_mot_global_objects") == []
     assert context.reported_success == ["mc_mot"]
@@ -281,7 +281,7 @@ def test_mcmot_task_initializes_engine_from_external_module(monkeypatch) -> None
     task = MCMOTTask()
     result = task.execute(context)
 
-    assert result.status == "mc_mot_done"
+    assert result.status == "success"
     assert result.payload == {
         "events": 1,
         "snapshot_objects": 1,
@@ -347,7 +347,7 @@ def test_mcmot_task_keeps_attempt_report_opaque_and_does_not_render_detail(
     with caplog.at_level(logging.INFO, logger=context.logger.name):
         result = task.run(context)
 
-    assert result.status == "mc_mot_done"
+    assert result.status == "success"
     assert "matching_attempt" not in caplog.text
 
 
@@ -491,5 +491,5 @@ def test_mcmot_task_builds_global_map_renderer_from_visual_config(monkeypatch) -
     task = MCMOTTask()
     result = task.execute(context)
 
-    assert result.status == "mc_mot_done"
+    assert result.status == "success"
     assert context.get_resource("global_map_renderer") is not None

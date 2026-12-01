@@ -405,7 +405,7 @@ def test_mcmot_failure_does_not_ack_and_successful_retry_does(monkeypatch):
     task = MCMOTTask()
 
     failed = task.run(context)
-    assert failed.status == "mc_mot_failed"
+    assert failed.status == "failed"
     assert store.snapshot_since(0).objects
     failed_stats = context.get_resource(MC_MOT_STATS_RESOURCE)
     assert failed_stats["input_count"] == 1
@@ -415,7 +415,7 @@ def test_mcmot_failure_does_not_ack_and_successful_retry_does(monkeypatch):
     assert context.get_resource(MCMOT_STATE_RESOURCE)["last_reason"] == "matching_failed"
 
     retried = task.run(context)
-    assert retried.status == "mc_mot_done"
+    assert retried.status == "success"
     assert store.snapshot_since(1).objects == ()
 
 

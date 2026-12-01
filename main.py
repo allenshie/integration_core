@@ -39,9 +39,10 @@ from integration.runtime.edge_runtime import (
     init_messaging_client,
     start_edge_event_receiver,
 )
+from integration.runtime.health_bootstrap import start_health_reporting
 from integration.runtime.health_runtime import start_health_server, stop_health_server
+from integration.runtime.health_settings import HealthSettings
 from smart_workflow import (
-    HealthAwareWorkflowRunner,
     MonitoringClient,
     TaskContext,
     Workflow,
@@ -119,43 +120,48 @@ def build_workflow() -> Workflow:
     return workflow
 
 
-def run_daemon(config: AppConfig, context: TaskContext | None = None) -> None:
+def run_daemon(
+    config: AppConfig,
+    context: TaskContext | None = None,
+    health_settings: HealthSettings | None = None,
+) -> None:
+    settings = health_settings or HealthSettings.from_env()
+    safe_loop_interval = safe_loop_interval_seconds(config.loop_interval_seconds)
+    if settings.enabled:
+        settings.check_loop_timeout(safe_loop_interval, config.retry_backoff_seconds)
+
     if context is None:
         context = build_context(config)
-    init_messaging_client(config, context, LOGGER)
+    # INTEGRATION_HEALTH_ENABLED=1 時建立 HealthMonitor、StatusServer 與 HealthRuntime（context.health）。
+    health_bootstrap = start_health_reporting(context, settings)
+    try:
+        init_messaging_client(config, context, LOGGER)
 
-    if should_print_config_summary():
-        log_config_summary(config, context, LOGGER)
+        if should_print_config_summary():
+            log_config_summary(config, context, LOGGER)
 
-    store = context.require_resource("edge_event_store")
-    start_edge_event_receiver(config, context, store, LOGGER)
+        store = context.require_resource("edge_event_store")
+        start_edge_event_receiver(config, context, store, LOGGER)
 
-    workflow = build_workflow()
-    health_server, health_state = start_health_server(context, LOGGER)
+        workflow = build_workflow()
+        health_server, health_state = start_health_server(context, LOGGER)
+    except BaseException:
+        health_bootstrap.stop()
+        raise
 
-    if health_state is not None:
-        safe_loop_interval = safe_loop_interval_seconds(config.loop_interval_seconds)
-        runner = HealthAwareWorkflowRunner(
+    try:
+        runner = WorkflowRunner(
             context=context,
             workflow=workflow,
             loop_interval=safe_loop_interval,
             retry_backoff=config.retry_backoff_seconds,
             health_state=health_state,
         )
-    else:
-        safe_loop_interval = safe_loop_interval_seconds(config.loop_interval_seconds)
-        runner = WorkflowRunner(
-            context=context,
-            workflow=workflow,
-            loop_interval=safe_loop_interval,
-            retry_backoff=config.retry_backoff_seconds,
-        )
-
-    try:
         runner.run()
     finally:
         close_messaging_client(context)
         stop_health_server(health_server)
+        health_bootstrap.stop()
 
 
 def main(config: AppConfig | None = None, context: TaskContext | None = None) -> int:

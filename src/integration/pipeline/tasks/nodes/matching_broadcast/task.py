@@ -22,6 +22,7 @@ class MatchingBroadcastTask(QuietTaskBase):
     """Publish the current matching snapshot as a shared payload."""
 
     name = "matching_broadcast"
+    health_node = "matching"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         self._engine: BaseMatchingBroadcastEngine | None = None
@@ -136,12 +137,14 @@ class MatchingBroadcastTask(QuietTaskBase):
         recorded: int,
         recording_failed: int,
     ) -> TaskResult:
+        reason: str | None = None
         if result.dispatched > 0:
-            status = "matching_broadcast_done"
+            status = "success"
         elif result.failed > 0:
-            status = "matching_broadcast_failed"
+            status = "failed"
+            reason = result.reason or "broadcast_failed"
         else:
-            status = "matching_broadcast_skipped"
+            status = "skipped"
 
         payload: dict[str, Any] = {
             "session_id": result.session_id,
@@ -156,7 +159,7 @@ class MatchingBroadcastTask(QuietTaskBase):
             payload["reason"] = result.reason
         if result.task_payload:
             payload.update(result.task_payload)
-        return TaskResult(status=status, payload=payload)
+        return TaskResult(status=status, payload=payload, reason=reason)
 
     @staticmethod
     def _maybe_record_observations(

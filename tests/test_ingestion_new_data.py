@@ -243,7 +243,7 @@ def test_ingestion_task_runs_trajectory_maintenance_without_new_events() -> None
 
     result = IngestionTask(context).run(context)
 
-    assert result.status == "ingestion_done"
+    assert result.status == "skipped"
     assert trajectory_store.append_calls == 0
     assert trajectory_store.maintenance_calls == 1
 

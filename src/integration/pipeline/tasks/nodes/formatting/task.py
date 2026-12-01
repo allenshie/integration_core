@@ -12,6 +12,7 @@ class FormatConversionTask(QuietTaskBase):
     """Convert MC-MOT result into a shared payload for rule tasks."""
 
     name = "format_conversion"
+    health_node = "format"
 
     def __init__(self, context: TaskContext | None = None) -> None:
         self._strategy: BaseFormatEngine | None = None
@@ -46,7 +47,7 @@ class FormatConversionTask(QuietTaskBase):
             f"全域物件 {len(global_objects)}",
         )
         return TaskResult(
-            status="format_conversion_done",
+            status="success",
             payload={
                 "events": len(events),
                 "tracked": len(tracked),

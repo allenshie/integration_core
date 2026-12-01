@@ -3,27 +3,18 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Type, TypeVar
 
-from smart_workflow import BaseTask, TaskContext, TaskError, TaskResult
+from smart_workflow import BaseTask, TaskError
 
 T = TypeVar("T")
 
 
 class QuietTaskBase(BaseTask):
-    """Base task that skips the default per-run start INFO log."""
+    """Base task for integration pipeline nodes.
 
-    def execute(self, context: TaskContext) -> TaskResult:
-        try:
-            result = self.run(context)
-        except TaskError as exc:
-            context.report_failure(self.name, detail=str(exc))
-            raise
-        except Exception as exc:  # noqa: BLE001
-            context.report_failure(self.name, detail=str(exc))
-            raise
-
-        result = result or TaskResult()
-        context.report_success(self.name)
-        return result
+    ``execute()`` comes from smart-workflow's ``BaseTask``: it records the
+    task's ``health_node`` (start, result, exception, ``duration_ms``) and does
+    not log a per-run start line.
+    """
 
     def _init_plugin(
         self,

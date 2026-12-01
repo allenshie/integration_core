@@ -19,6 +19,8 @@ from integration.pipeline.tasks.nodes.tracking.task import MCMOTTask
 from integration.pipeline.tasks.nodes.matching_broadcast.task import MatchingBroadcastTask
 from integration.pipeline.tasks.nodes.rules.task import RuleEvaluationTask
 from integration.pipeline.tasks.nodes.event_dispatch.task import EventDispatchTask
+from integration.pipeline.tasks.nodes.matching_broadcast.constants import MATCHING_BROADCAST_ROUTE
+from integration.runtime.health_topology import HealthNodeSpec, record_skipped
 
 
 class MCMOTPipelineTask(QuietTaskBase):
@@ -53,13 +55,19 @@ class MCMOTPipelineTask(QuietTaskBase):
         # emitted.
         reset_pipeline_cycle_stats(context)
         run_started_at = time.monotonic()
+        executed: set[int] = set()
+
+        def _execute(index: int) -> TaskResult:
+            executed.add(index)
+            return self.pipeline_nodes[index].execute(context)
+
         try:
             if not self.pipeline_nodes:
                 self._maybe_log_summary(context, status="ok")
                 context.logger.debug("mcmot pipeline completed without nodes")
                 return TaskResult(status="mcmot_pipeline_done")
 
-            ingestion_result = self.pipeline_nodes[0].execute(context)
+            ingestion_result = _execute(0)
             has_new_data = self._has_new_data(context, ingestion_result)
             self._record_throughput(ingestion_result, has_new_data, run_started_at)
             if not has_new_data and context.get_resource("trajectory_store") is None:
@@ -67,7 +75,7 @@ class MCMOTPipelineTask(QuietTaskBase):
                 context.logger.debug("mcmot pipeline skipped: no new data")
                 return TaskResult(status="mcmot_pipeline_skipped", payload={"reason": "no_new_data"})
 
-            mcmot_result = self.pipeline_nodes[1].execute(context)
+            mcmot_result = _execute(1)
             mcmot_payload = getattr(mcmot_result, "payload", None) or {}
             if context.get_resource("trajectory_store") is not None and not mcmot_payload.get("success", True):
                 self._maybe_log_summary(context, status="error")
@@ -80,16 +88,51 @@ class MCMOTPipelineTask(QuietTaskBase):
                 self._maybe_log_summary(context, status="ok")
                 return TaskResult(status="mcmot_pipeline_skipped", payload={"reason": "cadence_not_due"})
 
-            for node in self.pipeline_nodes[2:]:
-                node.execute(context)
+            for index in range(2, len(self.pipeline_nodes)):
+                _execute(index)
             run_finished_at = time.monotonic()
             self._record_active_latency(run_started_at, run_finished_at)
         except Exception:
             self._maybe_log_summary(context, status="error")
             raise
+        finally:
+            # 提早結束時沒有執行到的節點記為 skipped（不算成功，持續跳過仍會 stale）。
+            record_skipped(
+                context,
+                (node for index, node in enumerate(self.pipeline_nodes) if index not in executed),
+            )
         self._maybe_log_summary(context, status="ok")
         context.logger.debug("mcmot pipeline completed")
         return TaskResult(status="mcmot_pipeline_done")
+
+    @classmethod
+    def health_nodes(cls, config) -> List[HealthNodeSpec]:
+        """這條 pipeline 的健康節點（lane ``main``，依執行順序排列）。"""
+        mcmot_enabled = bool(getattr(config, "mcmot_enabled", True))
+        format_enabled = bool(getattr(getattr(config, "format_task", None), "enabled", True))
+        matching_enabled = bool(getattr(getattr(config, "matching_broadcast", None), "enabled", False))
+        matching_dependencies = (
+            ((MATCHING_BROADCAST_ROUTE, MATCHING_BROADCAST_ROUTE),) if matching_enabled else ()
+        )
+        rules_upstream = ("format",) if format_enabled else ("mcmot",)
+        return [
+            HealthNodeSpec(
+                "ingest",
+                "接收 edge 事件",
+                dependencies=(("edge_events", "edge_events"),),
+                stuck_after_s=10.0,
+                stale_reason="no_edge_events",
+            ),
+            HealthNodeSpec("mcmot", "跨相機追蹤", upstream=("ingest",), enabled=mcmot_enabled,
+                           stuck_after_s=20.0),
+            HealthNodeSpec("matching", "匹配結果廣播", upstream=("mcmot",),
+                           dependencies=matching_dependencies, enabled=matching_enabled,
+                           stuck_after_s=10.0),
+            HealthNodeSpec("format", "格式轉換", upstream=("mcmot",), enabled=format_enabled,
+                           stuck_after_s=10.0),
+            HealthNodeSpec("rules", "規則判定", upstream=rules_upstream, stuck_after_s=20.0),
+            HealthNodeSpec("dispatch", "事件派送", upstream=("rules",), stuck_after_s=60.0),
+        ]
 
     def _build_nodes(self, context: TaskContext) -> List[BaseTask]:
         nodes: List[BaseTask] = [

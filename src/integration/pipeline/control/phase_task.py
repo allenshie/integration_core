@@ -10,7 +10,8 @@ from integration.pipeline.control.phase_change import (
     load_phase_change_engine,
 )
 from integration.pipeline.control.scheduler import PipelineScheduler
-from smart_workflow import BaseTask, TaskContext, TaskResult, TaskError
+from integration.runtime.health_topology import PHASE_NODE, health_recorder
+from smart_workflow import BaseTask, HealthRuntime, TaskContext, TaskResult, TaskError
 
 
 class PhaseTask(BaseTask):
@@ -23,74 +24,67 @@ class PhaseTask(BaseTask):
         self._last_publish_time: float = 0.0
         self._last_run_time_by_phase: dict[str, float] = {}
 
-    def execute(self, context: TaskContext) -> TaskResult:
-        """Run the phase controller without the default task-start INFO log."""
-        try:
-            result = self.run(context)
-        except TaskError as exc:
-            context.report_failure(self.name, detail=str(exc))
-            raise
-        except Exception as exc:  # noqa: BLE001
-            context.report_failure(self.name, detail=str(exc))
-            raise
-
-        result = result or TaskResult()
-        context.report_success(self.name)
-        return result
-
     def run(self, context: TaskContext) -> TaskResult:
         state = self._load_state(context)
         last_phase = state["last_phase"]
         last_publish_time = state["last_publish_time"]
         last_run_time_by_phase = state["last_run_time_by_phase"]
 
-        # 1) 初始化 phase engine（僅第一次）
-        engine = context.get_resource("phase_task_engine")
-        if engine is None:
-            if self._engine is None:
-                self._engine = self._init_engine(context)
-            engine = self._engine
-            context.set_resource("phase_task_engine", engine)
-        self._engine = engine
+        # phase 健康節點只記錄步驟 1～3（判斷 phase＋需要時推播），不包含步驟 4～5 的
+        # pipeline；pipeline 本身的錯誤由各 pipeline 節點記錄。
+        phase_record = _PhaseRecord(context)
+        try:
+            # 1) 初始化 phase engine（僅第一次）
+            engine = context.get_resource("phase_task_engine")
+            if engine is None:
+                if self._engine is None:
+                    self._engine = self._init_engine(context)
+                engine = self._engine
+                context.set_resource("phase_task_engine", engine)
+            self._engine = engine
 
-        # 2) 解析目前工作階段（phase）
-        if self._engine:
-            phase = self._engine.resolve(context)
-        else:
-            scheduler: PipelineScheduler = context.require_resource("scheduler")
-            phase = scheduler.current_phase()
-            
-        # 3) 回報 heartbeat、必要時推播 phase 變更
-        context.monitor.heartbeat(phase=phase.name)
-        publish_cfg = getattr(context.config, "phase_messaging", None)
-        broadcast_enabled = getattr(publish_cfg, "enabled", True) if publish_cfg else True
-        publish_backend = (getattr(publish_cfg, "backend", None) or "mqtt").strip().lower()
-        heartbeat_seconds = getattr(publish_cfg, "heartbeat_seconds", 0) if publish_cfg else 0
-        changed, heartbeat_due = self._phase_change_flags(
-            phase.name,
-            heartbeat_seconds,
-            last_phase,
-            last_publish_time,
-        )
-        message = (
-            f"phase task: phase={phase.name} changed={changed} "
-            f"heartbeat_due={heartbeat_due} broadcast_enabled={broadcast_enabled}"
-        )
-        if changed or heartbeat_due:
-            context.logger.info(message)
-        else:
-            context.logger.debug(message)
-        self._maybe_notify_phase_change(context, phase.name, changed, last_phase)
-        self._maybe_publish_phase(
-            context,
-            phase.name,
-            changed,
-            heartbeat_due,
-            broadcast_enabled,
-            publish_backend,
-            state,
-        )
-        state["last_phase"] = phase.name
+            # 2) 解析目前工作階段（phase）
+            if self._engine:
+                phase = self._engine.resolve(context)
+            else:
+                scheduler: PipelineScheduler = context.require_resource("scheduler")
+                phase = scheduler.current_phase()
+
+            # 3) 回報 heartbeat、必要時推播 phase 變更
+            context.monitor.heartbeat(phase=phase.name)
+            publish_cfg = getattr(context.config, "phase_messaging", None)
+            broadcast_enabled = getattr(publish_cfg, "enabled", True) if publish_cfg else True
+            publish_backend = (getattr(publish_cfg, "backend", None) or "mqtt").strip().lower()
+            heartbeat_seconds = getattr(publish_cfg, "heartbeat_seconds", 0) if publish_cfg else 0
+            changed, heartbeat_due = self._phase_change_flags(
+                phase.name,
+                heartbeat_seconds,
+                last_phase,
+                last_publish_time,
+            )
+            message = (
+                f"phase task: phase={phase.name} changed={changed} "
+                f"heartbeat_due={heartbeat_due} broadcast_enabled={broadcast_enabled}"
+            )
+            if changed or heartbeat_due:
+                context.logger.info(message)
+            else:
+                context.logger.debug(message)
+            self._maybe_notify_phase_change(context, phase.name, changed, last_phase)
+            publish_error = self._maybe_publish_phase(
+                context,
+                phase.name,
+                changed,
+                heartbeat_due,
+                broadcast_enabled,
+                publish_backend,
+                state,
+            )
+            state["last_phase"] = phase.name
+        except Exception as exc:
+            phase_record.failed(exc)
+            raise
+        phase_record.finished(publish_error)
 
         try:
             # 4) 根據 phase 的 interval_seconds 進行節流判斷
@@ -186,19 +180,20 @@ class PhaseTask(BaseTask):
         broadcast_enabled: bool,
         publish_backend: str,
         state: dict[str, object],
-    ) -> None:
+    ) -> str | None:
+        """需要時推播 phase；推播失敗時回傳原因說明，成功或不需推播時回傳 None。"""
         if not broadcast_enabled:
-            return
+            return None
 
         if not changed and not heartbeat_due:
-            return
+            return None
 
         now = time.time()
         state["last_publish_time"] = now
         messaging = context.get_resource("messaging_client")
         if messaging is None:
             context.logger.warning("phase publish skipped: messaging_client not ready")
-            return
+            return "messaging_client not ready"
 
         try:
             published = messaging.publish(
@@ -209,12 +204,14 @@ class PhaseTask(BaseTask):
             context.logger.warning(
                 f"phase publish skipped (backend={publish_backend}): {exc}"
             )
-            return
+            return f"backend={publish_backend}: {exc}"
 
         if not published:
             context.logger.warning(
                 f"phase publish failed: backend={publish_backend} phase={phase_name}"
             )
+            return f"backend={publish_backend} phase={phase_name}"
+        return None
 
     def _load_state(self, context: TaskContext) -> dict[str, object]:
         state = context.get_resource("phase_task_state")
@@ -251,3 +248,32 @@ class PhaseTask(BaseTask):
             "warehouse_modeling_should_create",
             "warehouse_modeling_mock_published",
         )
+
+
+class _PhaseRecord:
+    """phase 節點的一次記錄：開始、成功或錯誤、耗時與成功計數；沒有監控時不做任何事。"""
+
+    def __init__(self, context: TaskContext) -> None:
+        health = getattr(context, "health", None)
+        self._health = health if isinstance(health, HealthRuntime) else None
+        self._clock = self._health.clock if self._health is not None else time.monotonic
+        self._recorder = health_recorder(context, PHASE_NODE)
+        self._recorder.record_start()
+        self._started = self._clock()
+
+    def failed(self, exc: Exception) -> None:
+        reason = "task_error" if isinstance(exc, TaskError) else "exception"
+        self._recorder.record_error(reason, str(exc))
+        self._set_duration()
+
+    def finished(self, publish_error: str | None) -> None:
+        if publish_error is not None:
+            self._recorder.record_error("publish_failed", publish_error)
+        else:
+            self._recorder.record_success()
+            if self._health is not None:
+                self._health.count_success(PHASE_NODE)
+        self._set_duration()
+
+    def _set_duration(self) -> None:
+        self._recorder.set_metric("duration_ms", (self._clock() - self._started) * 1000.0)
