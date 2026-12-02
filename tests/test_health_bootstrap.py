@@ -281,3 +281,148 @@ def test_run_daemon_accepts_short_loop_timeout_when_health_is_disabled(tmp_path,
     )
 
     assert len(fake_runner.instances) == 1
+
+
+def test_enabled_log_lists_extra_nodes(tmp_path, loguru_messages) -> None:
+    from integration.runtime.health_topology import HealthNodeSpec
+
+    context = _context(_config(_schedule(tmp_path)))
+    context.set_resource(
+        "health_extra_nodes",
+        [HealthNodeSpec("event-api", "外部 API", lane="background", track_stale=False, stuck_after_s=15.0)],
+    )
+
+    bootstrap = start_health_reporting(context, _settings())
+    bootstrap.stop()
+
+    enabled = [line for line in loguru_messages if "健康回報已啟用" in line]
+    assert len(enabled) == 1
+    assert "dispatch" in enabled[0]
+    assert "event-api" in enabled[0]
+
+
+# ------------------------------------------------------------------ background_services
+
+
+class _Service:
+    def __init__(self, name: str, order: list[str], *, fail_start: bool = False, fail_stop: bool = False) -> None:
+        self.name = name
+        self.order = order
+        self.fail_start = fail_start
+        self.fail_stop = fail_stop
+        self.context = None
+
+    def start(self, context) -> None:  # noqa: ANN001
+        self.order.append(f"{self.name}.start")
+        if self.fail_start:
+            raise RuntimeError(f"{self.name} cannot start")
+        self.context = context
+
+    def stop(self) -> None:
+        self.order.append(f"{self.name}.stop")
+        if self.fail_stop:
+            raise RuntimeError(f"{self.name} cannot stop")
+
+
+def _tracking_health(monkeypatch, order: list[str]) -> None:
+    real_start = health_bootstrap.start_health_reporting
+
+    def start(context, settings):  # noqa: ANN001
+        bootstrap = real_start(context, settings)
+        original_stop = bootstrap.stop
+
+        def stop():
+            order.append("health.stop")
+            original_stop()
+
+        bootstrap.stop = stop
+        order.append("health.start")
+        return bootstrap
+
+    monkeypatch.setattr(integration_main, "start_health_reporting", start)
+
+
+def test_run_daemon_starts_services_before_workflow_and_stops_them_in_reverse(
+    tmp_path, fake_runner, monkeypatch
+) -> None:
+    order: list[str] = []
+    _tracking_health(monkeypatch, order)
+
+    class Runner(_Runner):
+        def run(self) -> None:
+            order.append("runner.run")
+
+    monkeypatch.setattr(integration_main, "WorkflowRunner", Runner)
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    first, second = _Service("first", order), _Service("second", order)
+    context.set_resource("background_services", [first, second])
+
+    integration_main.run_daemon(context.config, context=context, health_settings=_settings())
+
+    assert order == [
+        "health.start",
+        "first.start",
+        "second.start",
+        "runner.run",
+        "second.stop",
+        "first.stop",
+        "health.stop",
+    ]
+    assert first.context is context
+
+
+def test_service_start_failure_stops_started_services_and_fails(tmp_path, fake_runner, monkeypatch) -> None:
+    order: list[str] = []
+    _tracking_health(monkeypatch, order)
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    context.set_resource(
+        "background_services",
+        [_Service("first", order), _Service("second", order, fail_start=True), _Service("third", order)],
+    )
+
+    with pytest.raises(RuntimeError, match="second cannot start"):
+        integration_main.run_daemon(context.config, context=context, health_settings=_settings())
+
+    assert order == ["health.start", "first.start", "second.start", "first.stop", "health.stop"]
+    assert fake_runner.instances == []
+    assert context.get_resource("messaging_client").closed is True
+
+
+def test_service_stop_failure_is_logged_and_cleanup_continues(
+    tmp_path, fake_runner, monkeypatch, loguru_messages
+) -> None:
+    order: list[str] = []
+    _tracking_health(monkeypatch, order)
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    context.set_resource(
+        "background_services",
+        [_Service("first", order), _Service("second", order, fail_stop=True)],
+    )
+
+    integration_main.run_daemon(context.config, context=context, health_settings=_settings())
+
+    assert order[-3:] == ["second.stop", "first.stop", "health.stop"]
+    assert any("WARNING" in line and "second cannot stop" in line for line in loguru_messages)
+
+
+def test_services_start_when_health_reporting_is_disabled(tmp_path, fake_runner) -> None:
+    order: list[str] = []
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    context.set_resource("background_services", [_Service("only", order)])
+
+    integration_main.run_daemon(
+        context.config, context=context, health_settings=_settings(INTEGRATION_HEALTH_ENABLED="0")
+    )
+
+    assert order == ["only.start", "only.stop"]
+
+
+@pytest.mark.parametrize("services", [object(), [object()]])
+def test_invalid_background_services_fail_before_starting(tmp_path, fake_runner, services) -> None:
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    context.set_resource("background_services", services)
+
+    with pytest.raises(RuntimeError, match="background_services"):
+        integration_main.run_daemon(context.config, context=context, health_settings=_settings())
+
+    assert fake_runner.instances == []

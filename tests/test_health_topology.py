@@ -454,3 +454,117 @@ def test_build_health_monitor_registers_lanes_and_nodes(tmp_path) -> None:
     nodes = {node["id"]: node for node in topology["nodes"]}
     assert nodes["ingest"]["dependencies"] == ["edge_events"]
     assert nodes[PHASE_NODE]["dependencies"] == ["phase_publish"]
+
+
+# ------------------------------------------------------------------ app 登記的額外節點
+
+
+def _mcmot_context(tmp_path, extra=None, **overrides):
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, **overrides)
+    context = _context(config)
+    if extra is not None:
+        context.set_resource("health_extra_nodes", extra)
+    return config, context
+
+
+def _api_node(node_id="event-api", **overrides):
+    values = dict(lane="background", track_stale=False, stuck_after_s=15.0)
+    values.update(overrides)
+    return HealthNodeSpec(node_id, f"外部 API {node_id}", **values)
+
+
+def test_extra_nodes_are_registered_without_phase_condition(tmp_path) -> None:
+    extra = [_api_node("event-api"), _api_node("lifecycle-api", enabled=False, stuck_after_s=20.0)]
+    config, context = _mcmot_context(tmp_path, extra)
+    context.set_resource("phase_task_state", {"last_phase": "not-working"})
+
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    api = nodes["event-api"]
+    assert api.lane == "background"
+    assert api.upstream == ()
+    assert api.enabled is True  # 不套用 phase 條件
+    assert api.stale_after_s is None  # track_stale=False：不判 stale
+    assert api.stuck_after_s == 15.0  # 用宣告的值，不套用主迴圈的 10 秒
+    assert nodes["lifecycle-api"].enabled is False
+    assert nodes["lifecycle-api"].stuck_after_s == 20.0
+
+
+def test_extra_nodes_register_background_lane(tmp_path) -> None:
+    extra = [_api_node("event-api"), _api_node("lifecycle-api")]
+    config, context = _mcmot_context(tmp_path, extra)
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+
+    monitor = build_health_monitor(context, settings, collect_topology(config))
+    monitor.evaluate_once()
+    lanes = {lane["id"]: lane for lane in monitor.topology()["lanes"]}
+
+    assert lanes["background"]["sequential"] is False
+    assert lanes["background"]["label"] == "背景工作"
+    assert lanes["background"]["nodes"] == ["event-api", "lifecycle-api"]
+    assert lanes["main"]["nodes"] == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
+
+
+def test_background_lane_is_only_registered_when_used(tmp_path) -> None:
+    extra = [_api_node("watchdog", lane="control")]
+    config, context = _mcmot_context(tmp_path, extra)
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+
+    monitor = build_health_monitor(context, settings, collect_topology(config))
+    monitor.evaluate_once()
+    lanes = {lane["id"]: lane for lane in monitor.topology()["lanes"]}
+
+    assert "background" not in lanes
+    assert lanes["control"]["nodes"] == [PHASE_NODE, "watchdog"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "keyword"),
+    [
+        ([_api_node("event-api", lane="main")], "main"),
+        ([_api_node("event-api", lane="other")], "other"),
+        ([_api_node("dispatch")], "dispatch"),
+        ([_api_node(PHASE_NODE)], PHASE_NODE),
+        ([_api_node("event-api"), _api_node("event-api")], "event-api"),
+        ([_api_node("Event API")], "Event API"),
+        ([object()], "health_extra_nodes"),
+    ],
+)
+def test_invalid_extra_nodes_fail_at_startup(tmp_path, extra, keyword) -> None:
+    config, context = _mcmot_context(tmp_path, extra)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        resolve_nodes(context, HealthSettings(), collect_topology(config))
+
+    assert keyword in str(excinfo.value)
+
+
+def test_extra_nodes_accept_extra_dependencies(tmp_path) -> None:
+    config, context = _mcmot_context(tmp_path, [_api_node("event-api")])
+    context.set_resource("health_extra_dependencies", {"event-api": {"network": lambda: True}})
+
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert nodes["event-api"].dependencies["network"]() is True
+
+
+def test_track_stale_false_disables_stale_for_declared_nodes(tmp_path) -> None:
+    path = _schedule(tmp_path, {"plain": f"{__name__}:PipelineNoStale"}, {"working": "plain"})
+    config = _config(path)
+
+    nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
+
+    assert nodes["quiet"].stale_after_s is None
+    assert nodes["busy"].stale_after_s == 15.0
+
+
+class PipelineNoStale(BaseTask):
+    name = "no-stale"
+
+    @classmethod
+    def health_nodes(cls, config):  # noqa: ANN001
+        return [
+            HealthNodeSpec("quiet", "沒事件不算異常", track_stale=False, stale_after_s=5.0, stuck_after_s=10.0),
+            HealthNodeSpec("busy", "一般節點", upstream=("quiet",), stuck_after_s=10.0),
+        ]

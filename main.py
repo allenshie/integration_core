@@ -33,6 +33,10 @@ from integration.api.trajectory_store import TrajectoryStore
 from integration.pipeline.pipeline import InitPipelineTask
 from integration.pipeline.control.scheduler import PipelineScheduler
 from integration.pipeline.control import PhaseTask
+from integration.runtime.background_services import (
+    start_background_services,
+    stop_background_services,
+)
 from integration.runtime.config_summary import log_config_summary, should_print_config_summary
 from integration.runtime.edge_runtime import (
     close_messaging_client,
@@ -149,7 +153,10 @@ def run_daemon(
         health_bootstrap.stop()
         raise
 
+    services: list = []
     try:
+        # app 登記的背景服務（context resource background_services）：健康回報建立之後、workflow 之前啟動
+        services = start_background_services(context)
         runner = WorkflowRunner(
             context=context,
             workflow=workflow,
@@ -159,6 +166,7 @@ def run_daemon(
         )
         runner.run()
     finally:
+        stop_background_services(services)
         close_messaging_client(context)
         stop_health_server(health_server)
         health_bootstrap.stop()

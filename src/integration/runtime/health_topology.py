@@ -4,6 +4,9 @@ pipeline 類別以 classmethod ``health_nodes(config)`` 宣告自己的節點（
 HealthMonitor 必須在 ``start()`` 前固定架構，所以在 workflow 啟動前讀排程、只取類別，
 不建立 pipeline 實例。
 
+app 另外可以用 context resource ``health_extra_nodes``（``list[HealthNodeSpec]``）登記
+背景工作的節點，只能放在 ``background`` 或 ``control`` lane，不套用 phase 條件。
+
 enabled 與依賴的 callable 由 smart_health 的評估執行緒呼叫：一律包成「例外時不阻塞、
 不停用」，enabled 失敗時回傳 True，依賴失敗時回傳 None（無法判斷）。
 """
@@ -26,10 +29,14 @@ LOGGER = logger.bind(component=__name__)
 
 MAIN_LANE = "main"
 CONTROL_LANE = "control"
+BACKGROUND_LANE = "background"
 LANES = (
     (MAIN_LANE, "pipeline 主迴圈", True),
     (CONTROL_LANE, "phase 控制", False),
 )
+# 有節點用到才登記
+BACKGROUND_LANE_SPEC = (BACKGROUND_LANE, "背景工作", False)
+EXTRA_NODE_LANES = (BACKGROUND_LANE, CONTROL_LANE)
 PHASE_NODE = "phase"
 PHASE_STUCK_AFTER_S = 10.0
 STARTUP_GRACE_S = 30.0
@@ -39,6 +46,7 @@ MIN_STALE_AFTER_S = 11.0  # 比 main lane 的 stuck 門檻（10 秒）長
 MESSAGING_CLIENT_RESOURCE = "messaging_client"
 PHASE_STATE_RESOURCE = "phase_task_state"
 EXTRA_DEPENDENCIES_RESOURCE = "health_extra_dependencies"
+EXTRA_NODES_RESOURCE = "health_extra_nodes"
 PHASE_PUBLISH_ROUTE = "phase_publish"
 
 _FALSE_VALUES = {"0", "false", "no", "off"}
@@ -50,8 +58,9 @@ class HealthNodeSpec:
     """pipeline 宣告的健康節點。
 
     ``dependencies`` 是 ``(依賴名稱, messaging route key)``，以 route 的 ``is_connected`` 判斷；
-    ``stale_after_s`` 為 None 時使用主迴圈節點的 stale 門檻。``enabled=False`` 是靜態停用：
-    下游解析上游時會跳過它，改接它的上游。
+    ``stale_after_s`` 為 None 時使用主迴圈節點的 stale 門檻；``track_stale=False`` 時不判
+    stale（也不判 ``never_succeeded``），適合「沒有工作不算異常」的節點。``enabled=False``
+    是靜態停用：下游解析上游時會跳過它，改接它的上游。
     """
 
     node_id: str
@@ -63,6 +72,7 @@ class HealthNodeSpec:
     stale_after_s: float | None = None
     stuck_after_s: float | None = None
     stale_reason: str = "stale_success"
+    track_stale: bool = True
 
 
 @dataclass(frozen=True)
@@ -283,6 +293,44 @@ def _extra_dependencies(context: Any, known: Iterable[str]) -> dict[str, dict[st
     return result
 
 
+def extra_node_specs(context: Any, known: Iterable[str]) -> list[HealthNodeSpec]:
+    """讀 ``health_extra_nodes``；lane 不允許、id 不合規或和既有節點重複時啟動失敗。"""
+    raw = context.get_resource(EXTRA_NODES_RESOURCE)
+    if not raw:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise RuntimeError(f"{EXTRA_NODES_RESOURCE} 必須是 HealthNodeSpec 的 list：{type(raw).__name__}")
+    seen = set(known)
+    specs: list[HealthNodeSpec] = []
+    for spec in raw:
+        if not isinstance(spec, HealthNodeSpec):
+            raise RuntimeError(f"{EXTRA_NODES_RESOURCE} 的元素必須是 HealthNodeSpec：{spec!r}")
+        if not is_valid_id(spec.node_id):
+            raise RuntimeError(
+                f"{EXTRA_NODES_RESOURCE}：節點 id {spec.node_id!r} 不符合 [a-z][a-z0-9_-]*"
+            )
+        if spec.lane not in EXTRA_NODE_LANES:
+            raise RuntimeError(
+                f"{EXTRA_NODES_RESOURCE}：節點 {spec.node_id} 的 lane {spec.lane!r} 不允許，"
+                f"只能用 {' 或 '.join(EXTRA_NODE_LANES)}"
+            )
+        if spec.node_id in seen:
+            raise RuntimeError(f"{EXTRA_NODES_RESOURCE}：節點 {spec.node_id} 和既有節點重複")
+        seen.add(spec.node_id)
+        specs.append(spec)
+    return specs
+
+
+def _stale_after(spec: HealthNodeSpec, settings: HealthSettings, main_loop_stale: float) -> float | None:
+    if not spec.track_stale:
+        return None
+    if spec.stale_after_s is not None:
+        return spec.stale_after_s
+    if spec.node_id == PHASE_NODE:
+        return settings.loop_timeout_s
+    return main_loop_stale
+
+
 def resolve_nodes(
     context: TaskContext,
     settings: HealthSettings,
@@ -296,6 +344,9 @@ def resolve_nodes(
     config = context.config
     stale = derive_stale_after(getattr(config, "loop_interval_seconds", 0.0), settings.stale_after_override)
     specs = list(topology.nodes.values()) + [phase_node_spec(config)]
+    extra_nodes = extra_node_specs(context, (spec.node_id for spec in specs))
+    extra_ids = {spec.node_id for spec in extra_nodes}
+    specs += extra_nodes
     by_id = {spec.node_id: spec for spec in specs}
     extra = _extra_dependencies(context, (spec.node_id for spec in specs))
 
@@ -313,17 +364,11 @@ def resolve_nodes(
         enabled: bool | Callable[[], bool]
         if not spec.enabled:
             enabled = False
-        elif spec.node_id == PHASE_NODE:
+        elif spec.node_id == PHASE_NODE or spec.node_id in extra_ids:
             enabled = True
         else:
             enabled = _phase_enabled(context, spec.node_id, topology.phase_nodes)
 
-        if spec.stale_after_s is not None:
-            stale_after = spec.stale_after_s
-        elif spec.node_id == PHASE_NODE:
-            stale_after = settings.loop_timeout_s
-        else:
-            stale_after = stale
         resolved.append(
             ResolvedNode(
                 node_id=spec.node_id,
@@ -332,7 +377,7 @@ def resolve_nodes(
                 upstream=effective_upstream(spec, by_id),
                 dependencies=dependencies,
                 enabled=enabled,
-                stale_after_s=stale_after,
+                stale_after_s=_stale_after(spec, settings, stale),
                 stuck_after_s=spec.stuck_after_s,
                 stale_reason=spec.stale_reason,
             )
@@ -353,9 +398,13 @@ def build_health_monitor(
         wait_for_ready=True,
         clock=clock,
     )
-    for lane_id, label, sequential in LANES:
+    nodes = resolve_nodes(context, settings, topology)
+    lanes = list(LANES)
+    if any(node.lane == BACKGROUND_LANE for node in nodes):
+        lanes.append(BACKGROUND_LANE_SPEC)
+    for lane_id, label, sequential in lanes:
         monitor.add_lane(lane_id, label, sequential=sequential)
-    for node in resolve_nodes(context, settings, topology):
+    for node in nodes:
         monitor.add_node(
             node.node_id,
             node.label,
@@ -373,6 +422,7 @@ def build_health_monitor(
 
 
 __all__ = [
+    "BACKGROUND_LANE",
     "CONTROL_LANE",
     "MAIN_LANE",
     "PHASE_NODE",
@@ -383,6 +433,7 @@ __all__ = [
     "collect_topology",
     "derive_stale_after",
     "effective_upstream",
+    "extra_node_specs",
     "health_recorder",
     "phase_node_spec",
     "record_skipped",

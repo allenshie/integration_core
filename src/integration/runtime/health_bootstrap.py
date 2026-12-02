@@ -15,7 +15,7 @@ from smart_health_record import HealthMonitor, StatusServer
 from smart_workflow import HealthRuntime, TaskContext
 
 from integration.runtime.health_settings import HealthSettings
-from integration.runtime.health_topology import build_health_monitor, collect_topology
+from integration.runtime.health_topology import PHASE_NODE, build_health_monitor, collect_topology
 
 LOGGER = logger.bind(component=__name__)
 
@@ -118,8 +118,13 @@ def start_health_reporting(context: TaskContext, settings: HealthSettings) -> He
     )
     context.health = health
     bootstrap.health = health
+    extra = [
+        node["id"] for node in monitor.topology()["nodes"]
+        if node["id"] not in topology.nodes and node["id"] != PHASE_NODE
+    ]
+    extra_text = f"、{', '.join(extra)}" if extra else ""
     LOGGER.info(
-        f"健康回報已啟用：service={settings.service} 節點 {', '.join(topology.nodes) or '-'}、phase；"
+        f"健康回報已啟用：service={settings.service} 節點 {', '.join(topology.nodes) or '-'}、phase{extra_text}；"
         f"loop timeout {settings.loop_timeout_s:g} 秒"
     )
     if not settings.exit_on_failure:
