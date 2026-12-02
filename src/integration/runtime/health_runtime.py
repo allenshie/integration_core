@@ -5,11 +5,11 @@ import os
 
 from smart_workflow import HealthServer, HealthState, ProbeConfig
 
-from integration.runtime.health_settings import parse_env_bool
+from integration.env_rules import parse_bool
 
 
 def is_health_enabled() -> bool:
-    return parse_env_bool(os.getenv("INTEGRATION_HEALTH_SERVER_ENABLED"), False)
+    return parse_bool(os.getenv("INTEGRATION_HEALTH_SERVER_ENABLED"), False)
 
 
 def start_health_server(context, logger) -> tuple[HealthServer | None, HealthState | None]:

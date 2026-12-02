@@ -1,11 +1,10 @@
 """Integration pipeline composition and startup tasks."""
 from __future__ import annotations
 
-import os
-
 from smart_workflow import BaseTask, TaskContext, TaskResult, TaskError
 
 from integration.pipeline.schedule import load_pipeline_schedule, load_task_class
+from integration.runtime.config_summary import should_print_config_summary
 
 
 class InitPipelineTask(BaseTask):
@@ -16,7 +15,7 @@ class InitPipelineTask(BaseTask):
     def run(self, context: TaskContext) -> TaskResult:
         pipeline_registry = self._build_pipeline_registry(context)
         context.set_resource("pipeline_registry", pipeline_registry)
-        if os.getenv("CONFIG_SUMMARY", "").strip().lower() in {"1", "true", "yes"}:
+        if should_print_config_summary():
             context.logger.info(self._format_pipeline_summary(pipeline_registry, context))
         return TaskResult(status="pipeline_initialised", payload={"pipelines": list(pipeline_registry.keys())})
 
@@ -27,7 +26,7 @@ class InitPipelineTask(BaseTask):
         pipelines, phases, phase_policies = load_pipeline_schedule(schedule_path)
         pipeline_instances: dict[str, BaseTask] = {}
         for name, spec in pipelines.items():
-            if spec.enabled_env and os.getenv(spec.enabled_env, "").strip().lower() in {"0", "false", "no", "off"}:
+            if not spec.is_enabled():
                 continue
             pipeline_cls = load_task_class(spec.class_path)
             kwargs = dict(spec.kwargs)

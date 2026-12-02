@@ -12,7 +12,6 @@ enabled 與依賴的 callable 由 smart_health 的評估執行緒呼叫：一律
 """
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
@@ -49,7 +48,6 @@ EXTRA_DEPENDENCIES_RESOURCE = "health_extra_dependencies"
 EXTRA_NODES_RESOURCE = "health_extra_nodes"
 PHASE_PUBLISH_ROUTE = "phase_publish"
 
-_FALSE_VALUES = {"0", "false", "no", "off"}
 _NOOP_RECORDER = NoopRecorder()
 
 
@@ -124,12 +122,6 @@ def record_skipped(context: Any, nodes: Iterable[Any]) -> None:
 # ---------------------------------------------------------------- collection
 
 
-def _pipeline_disabled(enabled_env: str | None) -> bool:
-    if not enabled_env:
-        return False
-    return os.getenv(enabled_env, "").strip().lower() in _FALSE_VALUES
-
-
 def collect_topology(config: Any) -> HealthTopology:
     """讀 ``PIPELINE_SCHEDULE_PATH``，收集排程中所有 pipeline 宣告的節點。"""
     schedule_path = getattr(config, "pipeline_schedule_path", None)
@@ -140,7 +132,7 @@ def collect_topology(config: Any) -> HealthTopology:
     declared: dict[str, list[HealthNodeSpec]] = {}
     reported: set[type] = set()
     for name, spec in pipelines.items():
-        if _pipeline_disabled(spec.enabled_env):
+        if not spec.is_enabled():
             continue
         pipeline_cls = load_task_class(spec.class_path)
         declare = getattr(pipeline_cls, "health_nodes", None)

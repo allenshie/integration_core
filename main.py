@@ -38,6 +38,7 @@ from integration.runtime.background_services import (
     stop_background_services,
 )
 from integration.runtime.config_summary import log_config_summary, should_print_config_summary
+from integration.runtime.env_check import log_env_check
 from integration.runtime.edge_runtime import (
     close_messaging_client,
     init_messaging_client,
@@ -173,6 +174,8 @@ def run_daemon(
 
 
 def main(config: AppConfig | None = None, context: TaskContext | None = None) -> int:
+    # 載入設定之前檢查：格式錯誤的鍵讓 load_config() 失敗時，log 裡先看得到是哪個鍵。
+    log_env_check()
     if config is None:
         config = load_config()
     setup_logging(config.log_level)

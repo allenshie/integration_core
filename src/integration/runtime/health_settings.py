@@ -13,19 +13,13 @@ from typing import Mapping
 
 from loguru import logger
 
+from integration.env_rules import parse_bool
+
 LOGGER = logger.bind(component=__name__)
 
-_FALSE_VALUES = {"0", "false", "no", "off"}
 # smart-health 的 id 規則（service、lane、node 共用）
 _ID_RE = re.compile(r"[a-z][a-z0-9_-]*")
 DEFAULT_INSTANCE = "default"
-
-
-def parse_env_bool(value: str | None, default: bool) -> bool:
-    """和 ``config/settings.py`` 的 ``_env_bool`` 相同的解析，但空白值視為未設定。"""
-    if value is None or not value.strip():
-        return default
-    return value.strip().lower() not in _FALSE_VALUES
 
 
 def _text(env: Mapping[str, str], name: str) -> str | None:
@@ -83,8 +77,8 @@ class HealthSettings:
                 f"INTEGRATION_HEALTH_SERVICE 格式錯誤，需符合 [a-z][a-z0-9_-]*：{service!r}"
             )
         return cls(
-            enabled=parse_env_bool(env.get("INTEGRATION_HEALTH_ENABLED"), True),
-            exit_on_failure=parse_env_bool(env.get("INTEGRATION_HEALTH_EXIT_ON_FAILURE"), True),
+            enabled=parse_bool(env.get("INTEGRATION_HEALTH_ENABLED"), True),
+            exit_on_failure=parse_bool(env.get("INTEGRATION_HEALTH_EXIT_ON_FAILURE"), True),
             status_host=_text(env, "INTEGRATION_HEALTH_STATUS_HOST") or cls.status_host,
             status_port=port,
             loop_timeout_s=loop_timeout if loop_timeout is not None else cls.loop_timeout_s,
@@ -125,4 +119,4 @@ class HealthSettings:
         )
 
 
-__all__ = ["DEFAULT_INSTANCE", "HealthSettings", "is_valid_id", "parse_env_bool"]
+__all__ = ["DEFAULT_INSTANCE", "HealthSettings", "is_valid_id"]

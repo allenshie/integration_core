@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, Tuple, Type
+from typing import Any, Dict, Mapping, Tuple, Type
 
 from smart_workflow import BaseTask, TaskError
 
+from integration.env_rules import parse_bool
 from integration.utils.paths import get_config_root
 
 
@@ -19,6 +21,13 @@ class PipelineSpec:
     class_path: str
     kwargs: Dict[str, Any]
     enabled_env: str | None = None
+
+    def is_enabled(self, environ: Mapping[str, str] | None = None) -> bool:
+        """``enabled_env`` 指定的鍵為關閉時停用；未設定、空白或無法辨識時維持啟用。"""
+        if not self.enabled_env:
+            return True
+        env = os.environ if environ is None else environ
+        return parse_bool(env.get(self.enabled_env), True)
 
 
 @dataclass(frozen=True)

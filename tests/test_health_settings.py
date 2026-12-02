@@ -4,7 +4,8 @@ import pytest
 from loguru import logger
 
 from integration.runtime import health_runtime
-from integration.runtime.health_settings import HealthSettings, parse_env_bool
+from integration.env_rules import parse_bool
+from integration.runtime.health_settings import HealthSettings
 
 
 @pytest.fixture
@@ -58,14 +59,15 @@ def test_off_values_disable_flags(value: str) -> None:
     assert settings.exit_on_failure is False
 
 
-def test_parse_env_bool_matches_settings_rules() -> None:
-    assert parse_env_bool(None, True) is True
-    assert parse_env_bool("", False) is False
-    assert parse_env_bool("   ", True) is True
-    assert parse_env_bool("1", False) is True
-    assert parse_env_bool("yes", False) is True
-    assert parse_env_bool("anything", False) is True
-    assert parse_env_bool("off", True) is False
+def test_health_bools_use_the_shared_parse_bool_rules() -> None:
+    assert parse_bool(None, True) is True
+    assert parse_bool("", False) is False
+    assert parse_bool("   ", True) is True
+    assert parse_bool("1", False) is True
+    assert parse_bool("yes", False) is True
+    assert parse_bool("anything", False) is False  # 無法辨識：用預設值
+    assert parse_bool("off", True) is False
+    assert HealthSettings.from_env({"INTEGRATION_HEALTH_EXIT_ON_FAILURE": "anything"}).exit_on_failure is True
 
 
 def test_explicit_values_are_parsed() -> None:

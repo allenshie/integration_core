@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import os
 
+from integration.env_rules import parse_bool
+
 
 def should_print_config_summary() -> bool:
-    return os.getenv("CONFIG_SUMMARY", "").strip().lower() in {"1", "true", "yes"}
+    return parse_bool(os.getenv("CONFIG_SUMMARY"), False)
 
 
 def log_config_summary(config, context, logger) -> None:

@@ -6,6 +6,8 @@ from datetime import time, timezone, timedelta
 import os
 from typing import Dict, List
 
+from integration.env_rules import parse_bool
+
 from .visualization import (
     GlobalMapVisualizationConfig,
     load_global_map_visualization_config,
@@ -18,10 +20,7 @@ except ImportError:  # pragma: no cover - fallback for Python 3.8
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() not in {"0", "false", "no", "off"}
+    return parse_bool(os.getenv(name), default)
 
 
 def _env_path(name: str) -> str | None:
