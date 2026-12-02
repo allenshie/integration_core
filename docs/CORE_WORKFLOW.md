@@ -35,10 +35,10 @@
 每一輪 loop 主要邏輯如下：
 
 1. 執行 `BasePhaseEngine`（或其子類）取得當前 phase。  
-2. 回報 heartbeat（依設定的 publish backend）。  
-3. 若 phase 改變，觸發 phase change 事件處理（如通知外部系統）。  
+2. 若 phase 改變，觸發 phase change 事件處理（如通知外部系統）。  
+3. 需要時推播 phase：phase 改變時，以及每 `PHASE_HEARTBEAT_SECONDS` 秒重送一次（backend 見 `docs/ENV.md`「phase 與 matching 廣播」）。步驟 1～3 記錄在 `phase` 健康節點。  
 4. 依當前 phase 從 registry 取得對應 pipeline task。  
-5. 執行該 pipeline task。  
+5. 執行該 pipeline task；各節點的健康狀態見 `docs/HEALTH.md`。  
 
 主循環間隔由 `LOOP_INTERVAL_SECONDS` 控制。
 
@@ -137,7 +137,7 @@
 - 可調整點：edge events backend、phase publish backend、dispatch engine。
 - 適用情境：對接不同來源（HTTP/MQTT）或不同下游 API 協議。
 - 預設策略：`PHASE_PUBLISH_BACKEND` 未設定時，會跟隨 `EDGE_EVENT_BACKEND`，讓 store 與 phase publish 使用相同協議。
-- 新增協議 adapter 的步驟請見：`docs/EDGE_COMM_ADAPTER.md`。
+- 新增協議請參考 `smart_messaging_core` 的協議文件與 route 設計。
 
 ## 客製化決策指南
 
@@ -158,7 +158,7 @@
 
 事件派送節點的結果可分為三類：
 
-- `dispatched`：事件已成功送至下游通報對象
+- `dispatched`：事件已交給下游通報對象（由派送 engine 決定；smart_intersection_safety_app 把外部 API 交給背景執行緒送出，`dispatched` 代表「已放進佇列」，實際送出結果看該 API 的健康節點與 log）
 - `skipped`：事件依商業規則判定不需送出
 - `failed`：事件應送出但未成功送出，或無法轉換為有效請求
 
@@ -171,7 +171,7 @@
 ### 驗證清單
 
 1. 啟動時確認 config summary（engine class / schedule）正確。  
-2. phase 切換時確認 heartbeat 與 phase change 事件正常。  
+2. phase 切換時確認 `phase changed` log 與 phase 推播正常（`phase` 健康節點沒有 `publish_failed`）。  
 3. 當前 phase 執行到預期 pipeline task。  
 4. 關鍵節點（rules/dispatch 等）有正確輸出與錯誤處理。  
 

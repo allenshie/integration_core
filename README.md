@@ -1,16 +1,17 @@
 # Integration Daemon
 
-整合端為常駐工作流程服務：接收 edge 事件、依據工作階段切換 pipeline，並將狀態回報至 monitoring。
+整合端為常駐工作流程服務：接收 edge 事件、依據工作階段切換 pipeline，並以 smart_health 回報各節點的健康狀態。
 
 ## 文件
 
 - [核心工作流程（分層與客製化）](docs/CORE_WORKFLOW.md)
 - [環境變數說明（含協議範例）](docs/ENV.md)
-- [Edge 通訊 Adapter 開發](docs/EDGE_COMM_ADAPTER.md)
-- [Pipeline 排程設定](docs/CORE_WORKFLOW.md)
+- [健康檢查與健康回報](docs/HEALTH.md)
+- [Pipeline 排程設定](docs/CORE_WORKFLOW.md#pipeline-排程設定)
 - [pipeline_summary 輸出說明](docs/PIPELINE_SUMMARY.md)
 - [部署指南（Docker/K8s）](docs/DEPLOYMENT.md)
 - [MC-MOT 外部專案說明](https://github.com/ChenPingChen/MCMOT)
+- [變更紀錄](CHANGELOG.md)
 
 ## 快速開始
 
@@ -119,9 +120,15 @@ SCHEDULER_ENGINE_CLASS=smart_warehouse_app.app.schedulers.iron_gate:IronGateSche
 python /app/my_project/integration/main.py
 ```
 
-## 健康檢查（可選）
+## 健康檢查與健康回報
 
-可透過環境變數啟用內建 probe 端點（適用 Kubernetes）：
+**健康回報預設開啟**（`INTEGRATION_HEALTH_ENABLED=1`）：pipeline 的每個節點（`ingest`、`mcmot`、`matching`、`format`、`rules`、`dispatch`，以及 `phase`）都有燈號、原因與 metrics，定期寫健康摘要 log；判斷為無法恢復（主迴圈卡住、MCMOT 失效等）時以代碼 70 結束程式，交給 k8s 或 systemd 重啟。
+
+- 設定 `INTEGRATION_HEALTH_STATUS_PORT` 時啟動 StatusServer，可以用 `GET /status` 查看各節點的狀態。
+- `INTEGRATION_HEALTH_EXIT_ON_FAILURE=0` 為觀察模式：只寫 CRITICAL log，不結束程式。
+- `INTEGRATION_HEALTH_ENABLED=0` 關閉健康回報。
+
+k8s probe 端點另外開啟（預設關閉）：
 
 ```
 INTEGRATION_HEALTH_SERVER_ENABLED=1
@@ -129,8 +136,6 @@ INTEGRATION_HEALTH_SERVER_HOST=0.0.0.0
 INTEGRATION_HEALTH_SERVER_PORT=8081
 ```
 
-啟用後提供：
+啟用後提供 `GET /startupz`、`GET /healthz`、`GET /readyz`。
 
-- `GET /startupz`
-- `GET /healthz`
-- `GET /readyz`
+端點的意義、節點、燈號的判讀與 log 格式見 [docs/HEALTH.md](docs/HEALTH.md)；環境變數見 [docs/ENV.md 的「健康」](docs/ENV.md#健康)。

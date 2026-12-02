@@ -101,11 +101,11 @@ MC-MOT tracking 階段的統計。
 
 ### event_dispatch
 
-事件派送階段的結果統計。
+事件派送階段的結果統計，意義由派送 engine 決定。
 
-- `dispatched`：成功送出的事件數量。
-- `skipped`：依規則判定不需送出的事件數量。
-- `failed`：應送出但失敗的事件數量。
+- `dispatched`：交給下游的事件數量。smart_intersection_safety_app 把外部 API 交給背景執行緒送出，這裡是「已放進佇列」的數量，實際送出結果看該 API 的健康節點與 log。
+- `skipped`：不需送出的事件數量（例如依規則判定不送，或該 API 沒有設定 base URL）。
+- `failed`：應送出但失敗的事件數量（例如事件無法轉換成請求）。
 
 ## 讀值方式
 
@@ -184,6 +184,7 @@ ingestion        | 0   | 0      | 0       | 0          | -       | -      | -   
 
 ## 注意事項
 
+- `pipeline_summary` 和健康回報的「健康摘要」log 並存：前者是 MCMOT pipeline 的吞吐量與各階段統計，後者是各節點的燈號與 metrics（見 `docs/HEALTH.md`）。
 - `window` 是 summary 的標稱輸出間隔，不是 throughput 的實際分母。
 - throughput 的分母使用 `elapsed`，所以會比單純拿設定值除法更貼近真實跑速。
 - `source_fps` 和 `processed_fps` 的差距，通常就是 ingestion 去重與過濾的效果。
