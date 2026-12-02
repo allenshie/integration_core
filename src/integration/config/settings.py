@@ -139,7 +139,6 @@ class SchedulerConfig:
 
 @dataclass
 class MqttConfig:
-    enabled: bool = _env_bool("MQTT_ENABLED", False)
     host: str = os.getenv("MQTT_HOST", "localhost")
     port: int = int(os.getenv("MQTT_PORT", "1883"))
     qos: int = int(os.getenv("MQTT_QOS", "1"))
@@ -261,12 +260,6 @@ class AppConfig:
     edge_event_port: int = int(os.getenv("EDGE_EVENT_PORT", "9000"))
     edge_event_max_age_seconds: float = float(os.getenv("EDGE_EVENT_MAX_AGE", "5"))
     pipeline_schedule_path: str | None = _env_path("PIPELINE_SCHEDULE_PATH")
-    monitor_endpoint: str | None = os.getenv("MONITOR_ENDPOINT")
-    monitor_service_name: str = (
-        os.getenv("INTEGRATION_MONITOR_SERVICE_NAME")
-        or os.getenv("MONITOR_SERVICE_NAME")
-        or "integration-daemon"
-    )
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     mcmot_enabled: bool = _env_bool("MCMOT_ENABLED", True)
     global_map_visualization_enabled: bool = _env_bool("GLOBAL_MAP_VIS_ENABLED", False)

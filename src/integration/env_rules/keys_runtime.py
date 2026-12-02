@@ -14,7 +14,6 @@ SPECS = (
     entry("FORMAT_STRATEGY_CLASS", "str", "D"),
     entry("FORMAT_TASK_ENABLED", "bool", "D", "1"),
     entry("INGESTION_ENGINE_CLASS", "str", "D"),
-    entry("INTEGRATION_MONITOR_SERVICE_NAME", "str", "D", "integration-daemon"),
     entry("LOG_LEVEL", "enum", "D", "INFO", choices=LOG_LEVELS, match="upper"),
     entry("MCMOT_ENABLED", "bool", "D", "1"),
     entry("PHASE_CHANGE_ENGINE_CLASS", "str", "D"),
@@ -26,8 +25,6 @@ SPECS = (
     entry("RULES_ENGINE_CLASS", "str", "D"),
     entry("SCHEDULER_ENGINE_CLASS", "str", "D"),
     entry("SW_CORE_ROOT", "str", "D"),  # 程式啟動時寫入
-    # E 平台
-    entry("MONITOR_ENDPOINT", "str", "E"),
     # F 調校
     entry("CONFIG_SUMMARY", "bool", "F", "0"),
     entry("EDGE_EVENT_STALE_MODE", "enum", "F", "freeze", choices=("freeze", "unknown")),

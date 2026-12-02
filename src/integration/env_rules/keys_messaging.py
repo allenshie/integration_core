@@ -18,7 +18,6 @@ SPECS = (
     entry("MATCHING_BROADCAST_ENABLED", "bool", "C", "0"),
     entry("MATCHING_BROADCAST_TOPIC", "str", "C", "integration/matching"),
     entry("MQTT_AUTH_ENABLED", "bool", "C", "0"),
-    entry("MQTT_ENABLED", "bool", "C", "0"),
     entry("MQTT_HOST", "str", "C", "localhost"),
     entry("MQTT_PORT", "port", "C", "1883"),
     entry("MQTT_QOS", "enum", "C", "1", choices=("0", "1", "2"), match="int"),

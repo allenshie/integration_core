@@ -110,7 +110,7 @@ def test_key_counts_per_category() -> None:
     for spec in KEYS.values():
         counts[spec.category] = counts.get(spec.category, 0) + 1
 
-    assert counts == {"A": 2, "B": 2, "C": 25, "D": 18, "E": 8, "F": 32, "G": 7, "H": 17}
+    assert counts == {"A": 2, "B": 2, "C": 24, "D": 17, "E": 7, "F": 32, "G": 6, "H": 21}
     assert len(KEYS) == 111
 
 
@@ -120,9 +120,17 @@ def test_legacy_names_point_to_current_keys() -> None:
             assert spec.replaced_by in KEYS and KEYS[spec.replaced_by].category not in {"G", "H"}
 
 
+# 只剩已移除鍵的前綴：保留，讓同前綴的其他舊鍵仍被當成未知鍵提醒。
+PREFIXES_OF_REMOVED_KEYS = {"MONITOR_"}
+
+
 def test_every_prefix_has_a_current_key_and_is_not_too_broad() -> None:
     for prefix in PREFIXES:
         assert prefix.endswith("_") and prefix != "EDGE_"
+        if prefix in PREFIXES_OF_REMOVED_KEYS:
+            assert any(n.startswith(prefix) and s.category == "H" for n, s in KEYS.items()), prefix
+            assert not any(n.startswith(prefix) and s.category != "H" for n, s in KEYS.items()), prefix
+            continue
         assert any(n.startswith(prefix) and s.category not in {"G", "H"} for n, s in KEYS.items()), prefix
 
 
@@ -233,11 +241,9 @@ values = {
     "PIPELINE_SUMMARY_INTERVAL_SECONDS": c.pipeline_summary_interval_seconds,
     "NON_WORKING_IDLE_SECONDS": c.non_working_idle_seconds,
     "RETRY_BACKOFF_SECONDS": c.retry_backoff_seconds,
-    "INTEGRATION_MONITOR_SERVICE_NAME": c.monitor_service_name,
     "MCMOT_ENABLED": c.mcmot_enabled,
     "GLOBAL_MAP_VIS_ENABLED": c.global_map_visualization_enabled,
     "FORMAT_TASK_ENABLED": c.format_task.enabled,
-    "MQTT_ENABLED": c.mqtt.enabled,
     "MQTT_HOST": c.mqtt.host,
     "MQTT_PORT": c.mqtt.port,
     "MQTT_QOS": c.mqtt.qos,

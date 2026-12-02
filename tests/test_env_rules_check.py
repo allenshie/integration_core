@@ -260,12 +260,12 @@ def test_legacy_name_says_which_one_wins() -> None:
     issues = check_env({**BASE, "MATCHING_BROADCAST_RECORDING_PATH": "a.jsonl",
                         "MATCHING_BROADCAST_RECORD_PATH": "b.jsonl",
                         "MATCHING_BROADCAST_OBSERVATION_PATH": "c.jsonl",
-                        "MONITOR_SERVICE_NAME": "x"})
+                        "EDGE_EVENTS_MQTT_TOPIC": "x/events"})
     by_key = {i.key: i.message for i in issues}
 
     assert "以 MATCHING_BROADCAST_RECORDING_PATH 為準" in by_key["MATCHING_BROADCAST_RECORD_PATH"]
     assert "以 MATCHING_BROADCAST_RECORDING_PATH 為準" in by_key["MATCHING_BROADCAST_OBSERVATION_PATH"]
-    assert "目前以 MONITOR_SERVICE_NAME 為準" in by_key["MONITOR_SERVICE_NAME"]
+    assert "目前以 EDGE_EVENTS_MQTT_TOPIC 為準" in by_key["EDGE_EVENTS_MQTT_TOPIC"]
 
 
 def test_older_aliases_follow_the_reading_order() -> None:
