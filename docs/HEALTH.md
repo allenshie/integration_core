@@ -300,7 +300,7 @@ app（例如 smart_intersection_safety_app、smart_warehouse_app）可以用下�
 
 | resource | 內容 | 處理 |
 | --- | --- | --- |
-| `health_extra_dependencies` | `{節點 id: {依賴名稱: callable}}` | 加到既有節點的依賴。callable 回傳 False 時節點轉紅 `dependency_unavailable`；回傳 None 或拋例外視為無法判斷（不影響燈號）。節點不存在、名稱格式不對時寫 WARNING 並忽略。例：smart_intersection_safety_app 在看板走 `mqtt` 時加上 `{"dispatch": {"board": <看板連線狀態>}}`。 |
+| `health_extra_dependencies` | `{節點 id: {依賴名稱: callable}}` | 加到既有節點的依賴。callable 回傳 False 時節點轉紅 `dependency_unavailable`；回傳 None 或拋例外視為無法判斷（不影響燈號）。節點不存在、名稱格式不對時寫 WARNING 並忽略。例：smart_intersection_safety_app 在無號誌路口、看板走 `mqtt` 時加上 `{"dispatch": {"board": <看板連線狀態>}}`。 |
 | `health_extra_nodes` | `list[HealthNodeSpec]` | 和 pipeline 的節點一起登記。lane 只能是 `background` 或 `control`；id 需符合 `[a-z][a-z0-9_-]*`，不能和既有節點重複，否則啟動失敗。不套用 phase 條件；stuck 依宣告；`track_stale=False` 時不判 stale（也不判 `never_succeeded`），適合「沒有工作不算異常」的節點。 |
 | `background_services` | `list`，元素有 `start(context)`、`stop()` | 健康回報建立之後、workflow 開始之前依序 `start`，結束時（`finally`）反序 `stop`，再停止健康回報。`start` 拋例外時先停掉已啟動的服務，再讓啟動失敗；`stop` 的例外只寫 WARNING。 |
 
