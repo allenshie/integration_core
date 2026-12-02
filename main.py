@@ -27,6 +27,13 @@ from integration.utils.paths import set_core_root
 
 set_core_root(CURRENT_DIR)
 
+if __name__ == "__main__":
+    # 直接執行時在 import settings 之前檢查：settings.py 在 import 時就把部分鍵轉成數字，格式錯誤會直接
+    # 拋例外。被 app 載入時不做（app 已先檢查；同一個程序只執行一次，main() 的呼叫也不會重複）。
+    from integration.runtime.env_check import log_env_check as _check_env_before_settings
+
+    _check_env_before_settings()
+
 from integration.config.settings import AppConfig, load_config
 from integration.api.event_store import EdgeEventStore
 from integration.api.trajectory_store import TrajectoryStore

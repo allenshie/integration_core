@@ -1,6 +1,9 @@
 """啟動時的環境變數檢查：只寫 log、同一個程序只執行一次，並且在載入設定之前執行。"""
 from __future__ import annotations
 
+import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,3 +96,26 @@ def test_main_with_given_config_still_checks_environment(monkeypatch) -> None:
     entry.main(config=SimpleNamespace(log_level="INFO"))
 
     assert calls == ["check", "run"]
+
+
+def test_running_main_directly_checks_before_settings_fail_on_import() -> None:
+    # settings.py 在 import 時就把 MQTT_PORT 轉成整數；直接執行 main.py 時，警告要先出現。
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "MQTT_PORT": "abc"}
+    result = subprocess.run([sys.executable, "main.py"], cwd=PROJECT_ROOT, env=env,
+                            capture_output=True, text=True, timeout=60)
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0
+    warning = output.index("MQTT_PORT: 不是整數（收到 'abc'）")
+    assert warning < output.index("Traceback") < output.index("ValueError")
+
+
+def test_loading_main_as_a_module_does_not_check(monkeypatch, records) -> None:
+    # app 以 spec_from_file_location 載入 main.py：載入本身不做檢查（app 已先呼叫過）。
+    monkeypatch.setenv("MQTT_QOS", "7")
+    spec = importlib.util.spec_from_file_location("integration_core_entry_under_test", PROJECT_ROOT / "main.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert [m for _, m in records if "環境變數檢查" in m or m.startswith("MQTT_QOS")] == []
+    assert env_check._done is False
