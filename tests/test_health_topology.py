@@ -130,17 +130,37 @@ def test_mcmot_pipeline_declares_its_nodes() -> None:
 
 def test_mcmot_pipeline_nodes_follow_feature_flags() -> None:
     config = _config(
-        mcmot_enabled=False,
         format_task=SimpleNamespace(enabled=False),
         matching_broadcast=SimpleNamespace(enabled=True),
     )
     nodes = _by_id(MCMOTPipelineTask.health_nodes(config))
 
-    assert nodes["mcmot"].enabled is False
+    assert nodes["mcmot"].enabled is True
     assert nodes["format"].enabled is False
     assert nodes["rules"].upstream == ("mcmot",)
+    assert nodes["rules"].enabled is True
+    assert nodes["dispatch"].enabled is True
     assert nodes["matching"].enabled is True
     assert nodes["matching"].dependencies == (("matching_broadcast", "matching_broadcast"),)
+
+
+def test_mcmot_disabled_disables_every_downstream_node() -> None:
+    # MCMOT 停用時 pipeline 不會執行下游；下游節點一併停用（灰），不會顯示 never_succeeded。
+    config = _config(
+        mcmot_enabled=False,
+        format_task=SimpleNamespace(enabled=True),
+        matching_broadcast=SimpleNamespace(enabled=True),
+    )
+    nodes = _by_id(MCMOTPipelineTask.health_nodes(config))
+
+    assert nodes["ingest"].enabled is True
+    assert {node_id: nodes[node_id].enabled for node_id in ("mcmot", "matching", "format", "rules", "dispatch")} == {
+        "mcmot": False,
+        "matching": False,
+        "format": False,
+        "rules": False,
+        "dispatch": False,
+    }
 
 
 def test_collect_topology_reads_the_schedule_without_instances(tmp_path) -> None:
@@ -347,7 +367,8 @@ def test_upstream_skips_statically_disabled_nodes(tmp_path) -> None:
     assert nodes["mcmot"].upstream == ("ingest",)
     assert nodes["matching"].upstream == ("ingest",)
     assert nodes["format"].upstream == ("ingest",)
-    assert nodes["rules"].upstream == ("format",)
+    assert nodes["rules"].upstream == ("ingest",)
+    assert nodes["dispatch"].upstream == ("ingest",)
 
 
 def test_upstream_skips_consecutive_disabled_nodes(tmp_path) -> None:
@@ -357,7 +378,7 @@ def test_upstream_skips_consecutive_disabled_nodes(tmp_path) -> None:
     nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
 
     assert nodes["rules"].upstream == ("ingest",)
-    assert nodes["dispatch"].upstream == ("rules",)
+    assert nodes["dispatch"].upstream == ("ingest",)
 
     path = _schedule(tmp_path, {"chain": f"{__name__}:PipelineChain"}, {"working": "chain"})
     config = _config(path)
