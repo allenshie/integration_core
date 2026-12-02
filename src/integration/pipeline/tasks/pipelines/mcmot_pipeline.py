@@ -107,7 +107,11 @@ class MCMOTPipelineTask(QuietTaskBase):
 
     @classmethod
     def health_nodes(cls, config) -> List[HealthNodeSpec]:
-        """這條 pipeline 的健康節點（lane ``main``，依執行順序排列）。"""
+        """這條 pipeline 的健康節點（lane ``main``，依執行順序排列）。
+
+        stuck 一律 10 秒，比主迴圈的 stale 門檻（至少 11 秒）短：某個節點卡住時，
+        先轉紅的是卡住的節點，其他節點顯示 ``lane_blocked``。
+        """
         mcmot_enabled = bool(getattr(config, "mcmot_enabled", True))
         format_enabled = bool(getattr(getattr(config, "format_task", None), "enabled", True))
         matching_enabled = bool(getattr(getattr(config, "matching_broadcast", None), "enabled", False))
@@ -124,14 +128,14 @@ class MCMOTPipelineTask(QuietTaskBase):
                 stale_reason="no_edge_events",
             ),
             HealthNodeSpec("mcmot", "跨相機追蹤", upstream=("ingest",), enabled=mcmot_enabled,
-                           stuck_after_s=20.0),
+                           stuck_after_s=10.0),
             HealthNodeSpec("matching", "匹配結果廣播", upstream=("mcmot",),
                            dependencies=matching_dependencies, enabled=matching_enabled,
                            stuck_after_s=10.0),
             HealthNodeSpec("format", "格式轉換", upstream=("mcmot",), enabled=format_enabled,
                            stuck_after_s=10.0),
-            HealthNodeSpec("rules", "規則判定", upstream=rules_upstream, stuck_after_s=20.0),
-            HealthNodeSpec("dispatch", "事件派送", upstream=("rules",), stuck_after_s=60.0),
+            HealthNodeSpec("rules", "規則判定", upstream=rules_upstream, stuck_after_s=10.0),
+            HealthNodeSpec("dispatch", "事件派送", upstream=("rules",), stuck_after_s=10.0),
         ]
 
     def _build_nodes(self, context: TaskContext) -> List[BaseTask]:

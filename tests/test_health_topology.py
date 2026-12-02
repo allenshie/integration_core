@@ -116,13 +116,14 @@ def test_mcmot_pipeline_declares_its_nodes() -> None:
     assert nodes["format"].upstream == ("mcmot",)
     assert nodes["rules"].upstream == ("format",)
     assert nodes["dispatch"].upstream == ("rules",)
+    # main lane 的節點一律 10 秒：卡住的節點要比主迴圈 stale 門檻先轉紅
     assert {node_id: node.stuck_after_s for node_id, node in nodes.items()} == {
         "ingest": 10.0,
-        "mcmot": 20.0,
+        "mcmot": 10.0,
         "matching": 10.0,
         "format": 10.0,
-        "rules": 20.0,
-        "dispatch": 60.0,
+        "rules": 10.0,
+        "dispatch": 10.0,
     }
     assert all(node.stale_after_s is None for node in nodes.values())
 
@@ -216,9 +217,10 @@ def test_collect_topology_skips_pipelines_disabled_by_env(tmp_path, monkeypatch)
 
 
 def test_derive_stale_after() -> None:
-    assert derive_stale_after(1.0, None) == 10.0
+    # 最小 11 秒：比 main lane 的 stuck 門檻（10 秒）長，卡住的節點先轉紅
+    assert derive_stale_after(1.0, None) == 11.0
     assert derive_stale_after(5.0, None) == 15.0
-    assert derive_stale_after(0.0, None) == 10.0
+    assert derive_stale_after(0.0, None) == 11.0
     assert derive_stale_after(5.0, 42.0) == 42.0
 
 
@@ -235,14 +237,18 @@ def test_resolve_nodes_adds_phase_node_and_main_loop_stale(tmp_path) -> None:
     assert phase.lane == "control"
     assert phase.upstream == ()
     assert phase.stuck_after_s == 10.0
-    assert phase.stale_after_s == 18.0
+    # phase 在 control lane，不會顯示 lane_blocked；用 loop timeout，pipeline 卡住時才不會先誤報
+    assert phase.stale_after_s == 120.0
     assert phase.enabled is True
     assert set(phase.dependencies) == {"phase_publish"}
-    assert all(node.stale_after_s == 18.0 for node in nodes.values())
+    assert all(node.stale_after_s == 18.0 for node_id, node in nodes.items() if node_id != PHASE_NODE)
 
-    override = HealthSettings.from_env({"INTEGRATION_HEALTH_STALE_AFTER_SECONDS": "40"})
+    override = HealthSettings.from_env(
+        {"INTEGRATION_HEALTH_STALE_AFTER_SECONDS": "40", "INTEGRATION_HEALTH_LOOP_TIMEOUT_SECONDS": "90"}
+    )
     nodes = _by_id(resolve_nodes(context, override, collect_topology(config)))
-    assert all(node.stale_after_s == 40.0 for node in nodes.values())
+    assert all(node.stale_after_s == 40.0 for node_id, node in nodes.items() if node_id != PHASE_NODE)
+    assert nodes[PHASE_NODE].stale_after_s == 90.0
 
 
 def test_phase_node_has_no_dependency_when_broadcast_is_disabled(tmp_path) -> None:
@@ -317,6 +323,74 @@ def test_enabled_false_from_pipeline_stays_false(tmp_path) -> None:
 
     assert nodes["mcmot"].enabled is False
     assert nodes["ingest"].enabled() is True
+
+
+class PipelineChain(BaseTask):
+    name = "chain"
+
+    @classmethod
+    def health_nodes(cls, config):  # noqa: ANN001
+        return [
+            HealthNodeSpec("source", "來源", stuck_after_s=10.0),
+            HealthNodeSpec("off-1", "停用 1", upstream=("source",), enabled=False, stuck_after_s=10.0),
+            HealthNodeSpec("off-2", "停用 2", upstream=("off-1",), enabled=False, stuck_after_s=10.0),
+            HealthNodeSpec("sink", "下游", upstream=("off-2", "source"), stuck_after_s=10.0),
+        ]
+
+
+def test_upstream_skips_statically_disabled_nodes(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, mcmot_enabled=False)
+
+    nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
+
+    assert nodes["mcmot"].upstream == ("ingest",)
+    assert nodes["matching"].upstream == ("ingest",)
+    assert nodes["format"].upstream == ("ingest",)
+    assert nodes["rules"].upstream == ("format",)
+
+
+def test_upstream_skips_consecutive_disabled_nodes(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, mcmot_enabled=False, format_task=SimpleNamespace(enabled=False))
+
+    nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
+
+    assert nodes["rules"].upstream == ("ingest",)
+    assert nodes["dispatch"].upstream == ("rules",)
+
+    path = _schedule(tmp_path, {"chain": f"{__name__}:PipelineChain"}, {"working": "chain"})
+    config = _config(path)
+    nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
+    assert nodes["sink"].upstream == ("source",)  # 跳過兩層，重複的只留一個
+
+
+def test_monitor_registers_skipped_upstream(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, mcmot_enabled=False)
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+
+    monitor = build_health_monitor(_context(config), settings, collect_topology(config))
+    monitor.evaluate_once()
+    nodes = {node["id"]: node for node in monitor.topology()["nodes"]}
+
+    assert nodes["format"]["upstream"] == ["ingest"]
+
+
+def test_phase_disabled_upstream_is_not_skipped(tmp_path) -> None:
+    path = _schedule(
+        tmp_path,
+        {"a": f"{__name__}:PipelineA", "b": f"{__name__}:PipelineSameRules"},
+        {"day": "a", "night": "b"},
+    )
+    config = _config(path)
+    context = _context(config)
+    context.set_resource("phase_task_state", {"last_phase": "night"})
+
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert nodes["load"].enabled() is False
+    assert nodes["rules"].upstream == ("load",)
 
 
 def test_enabled_callable_errors_do_not_disable(tmp_path) -> None:

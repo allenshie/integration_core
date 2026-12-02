@@ -144,6 +144,19 @@ def test_invalid_instance_falls_back_to_default_with_warning(monkeypatch, loguru
     assert any("INTEGRATION_HEALTH_INSTANCE" in line for line in loguru_messages)
 
 
+def test_uppercase_hostname_is_lowercased(monkeypatch, loguru_messages) -> None:
+    monkeypatch.setattr("socket.gethostname", lambda: "Edge-Host-01")
+
+    assert HealthSettings.from_env({}).resolve_instance() == "edge-host-01"
+    assert not any("WARNING" in line for line in loguru_messages)
+
+
+def test_uppercase_instance_setting_is_lowercased() -> None:
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "Node-A"})
+
+    assert settings.resolve_instance() == "node-a"
+
+
 def test_loop_timeout_must_exceed_interval_plus_backoff() -> None:
     settings = HealthSettings.from_env({"INTEGRATION_HEALTH_LOOP_TIMEOUT_SECONDS": "15"})
 

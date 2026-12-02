@@ -34,7 +34,7 @@ PHASE_NODE = "phase"
 PHASE_STUCK_AFTER_S = 10.0
 STARTUP_GRACE_S = 30.0
 ERROR_WINDOW_S = 30.0
-MIN_STALE_AFTER_S = 10.0
+MIN_STALE_AFTER_S = 11.0  # 比 main lane 的 stuck 門檻（10 秒）長
 
 MESSAGING_CLIENT_RESOURCE = "messaging_client"
 PHASE_STATE_RESOURCE = "phase_task_state"
@@ -50,7 +50,8 @@ class HealthNodeSpec:
     """pipeline 宣告的健康節點。
 
     ``dependencies`` 是 ``(依賴名稱, messaging route key)``，以 route 的 ``is_connected`` 判斷；
-    ``stale_after_s`` 為 None 時使用主迴圈節點的 stale 門檻。
+    ``stale_after_s`` 為 None 時使用主迴圈節點的 stale 門檻。``enabled=False`` 是靜態停用：
+    下游解析上游時會跳過它，改接它的上游。
     """
 
     node_id: str
@@ -166,7 +167,7 @@ def collect_topology(config: Any) -> HealthTopology:
 
 
 def derive_stale_after(loop_interval: float, override: float | None) -> float:
-    """主迴圈節點的 stale 門檻：max(10, 3 × 每輪間隔)；有覆寫時用覆寫值。"""
+    """主迴圈節點的 stale 門檻：max(11, 3 × 每輪間隔)；有覆寫時用覆寫值。"""
     if override is not None:
         return float(override)
     try:
@@ -232,6 +233,30 @@ def phase_node_spec(config: Any) -> HealthNodeSpec:
     )
 
 
+def effective_upstream(spec: HealthNodeSpec, nodes: Mapping[str, HealthNodeSpec]) -> tuple[str, ...]:
+    """解析上游：跳過靜態停用（``enabled=False``）的節點，改接它的上游，可以連續跳過。
+
+    例如 MCMOT 停用時，``format`` 改接 ``ingest``，不會因為上游永遠停用而一直等待。
+    phase 條件造成的停用是執行期的判斷，不在此列。
+    """
+    result: list[str] = []
+    visited: set[str] = set()
+
+    def _walk(upstream: Iterable[str]) -> None:
+        for node_id in upstream:
+            if node_id in visited:
+                continue
+            visited.add(node_id)
+            node = nodes.get(node_id)
+            if node is not None and not node.enabled:
+                _walk(node.upstream)
+            elif node_id not in result:
+                result.append(node_id)
+
+    _walk(spec.upstream)
+    return tuple(result)
+
+
 def _extra_dependencies(context: Any, known: Iterable[str]) -> dict[str, dict[str, Callable]]:
     raw = context.get_resource(EXTRA_DEPENDENCIES_RESOURCE)
     if not raw:
@@ -263,10 +288,15 @@ def resolve_nodes(
     settings: HealthSettings,
     topology: HealthTopology,
 ) -> list[ResolvedNode]:
-    """把宣告的節點加上 phase 節點、stale 門檻、enabled 與依賴的 callable。"""
+    """把宣告的節點加上 phase 節點、stale 門檻、enabled 與依賴的 callable。
+
+    phase 節點在 ``control`` lane，pipeline 卡住時不會顯示 ``lane_blocked``；它的 stale
+    用 loop timeout，避免比卡住的節點先轉紅。
+    """
     config = context.config
     stale = derive_stale_after(getattr(config, "loop_interval_seconds", 0.0), settings.stale_after_override)
     specs = list(topology.nodes.values()) + [phase_node_spec(config)]
+    by_id = {spec.node_id: spec for spec in specs}
     extra = _extra_dependencies(context, (spec.node_id for spec in specs))
 
     resolved: list[ResolvedNode] = []
@@ -288,15 +318,21 @@ def resolve_nodes(
         else:
             enabled = _phase_enabled(context, spec.node_id, topology.phase_nodes)
 
+        if spec.stale_after_s is not None:
+            stale_after = spec.stale_after_s
+        elif spec.node_id == PHASE_NODE:
+            stale_after = settings.loop_timeout_s
+        else:
+            stale_after = stale
         resolved.append(
             ResolvedNode(
                 node_id=spec.node_id,
                 label=spec.label,
                 lane=spec.lane,
-                upstream=tuple(spec.upstream),
+                upstream=effective_upstream(spec, by_id),
                 dependencies=dependencies,
                 enabled=enabled,
-                stale_after_s=spec.stale_after_s if spec.stale_after_s is not None else stale,
+                stale_after_s=stale_after,
                 stuck_after_s=spec.stuck_after_s,
                 stale_reason=spec.stale_reason,
             )
@@ -346,6 +382,7 @@ __all__ = [
     "build_health_monitor",
     "collect_topology",
     "derive_stale_after",
+    "effective_upstream",
     "health_recorder",
     "phase_node_spec",
     "record_skipped",

@@ -103,8 +103,9 @@ class HealthSettings:
         return None
 
     def resolve_instance(self) -> str:
-        """HealthMonitor 的 instance；不符合 id 規則時寫 WARNING，改用 ``default``。"""
+        """HealthMonitor 的 instance；先轉小寫，仍不符合 id 規則時寫 WARNING，改用 ``default``。"""
         value = self.instance if self.instance is not None else socket.gethostname()
+        value = value.lower()
         if is_valid_id(value):
             return value
         source = "INTEGRATION_HEALTH_INSTANCE" if self.instance is not None else "主機名稱"
