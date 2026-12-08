@@ -6,9 +6,9 @@
 
 ### 依賴
 
-- smart-workflow 改為 `3d211114c594b55b4f919c6a772cdddf0d98761a`（tag `v0.2.1`），並由它帶入 smart-health-record（PyPI，`>=0.1.1,<0.2`）。
+- smart-workflow 改為 `aed9c8df0e7b09566628b4dfa6e2ef9bf073a916`（tag `v0.2.2`），並由它帶入 smart-health-record（PyPI，`>=0.2.0`）。
 - `requirements.txt` 和 `pyproject.toml` 一致：MCMOT 從 `20d4c93` 改為 `9b0a04be1e79e02b382d7dbcb71c6b70bd9edfa5`，並補上 `loguru>=0.7.3`。
-- smart-workflow 0.2.1 的相容性差異：`HealthState` 的時間差改用 monotonic 時鐘；`MonitoringClient` 也攔截 `OSError`（例如逾時）。
+- smart-workflow 0.2.1／0.2.2 的相容性差異：`HealthState` 的時間差改用 monotonic 時鐘；`MonitoringClient` 也攔截 `OSError`（例如逾時）。0.2.2 把 smart-health-record 的版本範圍改為 `>=0.2.0`（不設上限），程式沒有改變；smart-health-record 0.2.0 只新增外部節點相關的 API，沒有外部節點時 `/topology`、`/status` 的輸出和 0.1.1 相同。
 
 ### 新增
 
