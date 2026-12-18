@@ -174,6 +174,8 @@ def run_daemon(
         runner.run()
     finally:
         stop_background_services(services)
+        # 先停外部節點的輪詢，才不會在 messaging client 關閉後記下一筆 mqtt 斷線
+        health_bootstrap.stop_externals()
         close_messaging_client(context)
         stop_health_server(health_server)
         health_bootstrap.stop()

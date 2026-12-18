@@ -256,6 +256,51 @@ def test_run_daemon_starts_and_stops_health_reporting(tmp_path, fake_runner, mon
     assert Runner.instances[0].kwargs["context"] is context
 
 
+def test_run_daemon_stops_the_connection_poller_before_closing_messaging(tmp_path, fake_runner, monkeypatch) -> None:
+    # 關閉後的 MessagingClient 被問 is_connected 會重建 MQTT client 並回 False，
+    # 結束時就會多一筆「external mqtt: ok -> unavailable」；所以輪詢要先停。
+    from integration.runtime.health_externals import ConnectionPoller
+
+    order: list[str] = []
+    real_stop = ConnectionPoller.stop
+
+    def poller_stop(self) -> None:  # noqa: ANN001
+        order.append("poller.stop")
+        real_stop(self)
+
+    class _ConnectedMessaging(_Messaging):
+        def is_connected(self, route):  # noqa: ANN001
+            return True
+
+        def close(self) -> None:
+            order.append("messaging.close")
+            super().close()
+
+    monkeypatch.setattr(ConnectionPoller, "stop", poller_stop)
+    context = _daemon_context(_config(_schedule(tmp_path)))
+    context.set_resource("messaging_client", _ConnectedMessaging())
+
+    integration_main.run_daemon(context.config, context=context, health_settings=_settings())
+
+    assert order[:2] == ["poller.stop", "messaging.close"]
+
+
+def test_stop_externals_then_stop_is_idempotent(tmp_path) -> None:
+    context = _context(_config(_schedule(tmp_path)))
+    context.set_resource("messaging_client", SimpleNamespace(is_connected=lambda route: True))
+
+    bootstrap = start_health_reporting(context, _settings())
+    poller = bootstrap.poller
+    assert poller is not None and poller.running
+
+    bootstrap.stop_externals()
+    assert poller.running is False
+    assert bootstrap.monitor is not None  # 健康回報其他部分照常，直到 stop()
+    bootstrap.stop_externals()
+    bootstrap.stop()
+    bootstrap.stop()
+
+
 def test_run_daemon_rejects_loop_timeout_not_above_interval_and_backoff(tmp_path, fake_runner) -> None:
     context = _daemon_context(_config(_schedule(tmp_path), loop_interval_seconds=5.0, retry_backoff_seconds=10.0))
 
@@ -325,9 +370,10 @@ def test_connection_externals_are_polled_until_stop(tmp_path) -> None:
     context.set_resource("messaging_client", SimpleNamespace(is_connected=is_connected))
 
     bootstrap = start_health_reporting(context, _settings())
+    poller = bootstrap.poller
     try:
-        assert bootstrap.poller is not None and bootstrap.poller.running
-        bootstrap.poller.poll_once()
+        assert poller is not None and poller.running
+        poller.poll_once()
         bootstrap.monitor.evaluate_once()
         status = bootstrap.monitor.status()
         assert status["externals"]["mqtt"]["state"] == "unavailable"
@@ -336,7 +382,8 @@ def test_connection_externals_are_polled_until_stop(tmp_path) -> None:
     finally:
         bootstrap.stop()
 
-    assert bootstrap.poller.running is False
+    assert poller.running is False
+    assert bootstrap.poller is None
 
 
 def test_no_poller_without_connection_externals(tmp_path) -> None:

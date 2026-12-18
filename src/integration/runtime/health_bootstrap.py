@@ -79,10 +79,19 @@ class HealthBootstrap:
     health: HealthRuntime | None = None
     poller: ConnectionPoller | None = None
 
+    def stop_externals(self) -> None:
+        """停止外部節點的輪詢；要在關閉 messaging client 之前呼叫（重複呼叫沒有作用）。
+
+        關閉後的 MessagingClient 被問 ``is_connected`` 時會重建 MQTT client 並回 False，
+        輪詢若還在跑，結束時就會多記一筆 ``mqtt`` 斷線。
+        """
+        poller, self.poller = self.poller, None
+        if poller is not None:
+            _stop("外部節點輪詢", poller.stop)
+
     def stop(self) -> None:
         """依序停止外部節點的輪詢、StatusServer、HealthMonitor；各自攔截例外，不影響其他清理。"""
-        if self.poller is not None:
-            _stop("外部節點輪詢", self.poller.stop)
+        self.stop_externals()
         if self.status_server is not None:
             _stop("StatusServer", self.status_server.stop)
         if self.monitor is not None:

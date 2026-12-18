@@ -121,7 +121,7 @@ smart_health 由上往下判斷，符合第一條就決定：停用 → fatal �
 - **觀察模式**（`INTEGRATION_HEALTH_EXIT_ON_FAILURE=0`）：照常判斷，只寫 CRITICAL log（每 `INTEGRATION_HEALTH_REPORT_INTERVAL_SECONDS` 秒一行），不結束程式；恢復時寫一行 `判斷已恢復正常（觀察模式）`。`/healthz` 改依主迴圈心跳，所以 MCMOT 失效時 `/healthz` 仍是 200、`/readyz` 變成 503，**需要手動重啟**。
 - **關閉健康回報**（`INTEGRATION_HEALTH_ENABLED=0`）：沒有判斷，不會以代碼 70 結束。MCMOT 失效時改以代碼 1 結束。
 - 代碼 70 以 `os._exit` 結束，`finally` 不會執行。
-- **SIGTERM**（k8s 停止 Pod）：目前沒有 handler，程式以 exit 143 結束，`finally` 不會執行；app 背景派送佇列中還沒送出的事件會消失，沒有 log。Ctrl+C（SIGINT）會走 `finally`：依序停止背景服務、messaging、probe server 與健康回報。
+- **SIGTERM**（k8s 停止 Pod）：目前沒有 handler，程式以 exit 143 結束，`finally` 不會執行；app 背景派送佇列中還沒送出的事件會消失，沒有 log。Ctrl+C（SIGINT）會走 `finally`：依序停止背景服務、外部節點的連線輪詢、messaging、probe server 與健康回報（輪詢先停，messaging 關閉時不會多記一筆 `mqtt` 斷線）。
 
 ## StatusServer
 
