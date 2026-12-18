@@ -177,7 +177,7 @@ cameras:
 
 ## MQTT 連線
 
-phase、matching 廣播或 edge 事件任一個走 `mqtt` 時使用。
+phase、matching 廣播或 edge 事件任一個走 `mqtt` 時使用。broker 的連線狀態在健康回報的外部節點 `mqtt`（見 [HEALTH.md「外部節點」](HEALTH.md#外部節點)）。
 
 | 變數 | 預設 | 說明 |
 | --- | --- | --- |

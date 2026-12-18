@@ -34,8 +34,14 @@
   | `INTEGRATION_HEALTH_INSTANCE` | *(主機名稱)* | HealthMonitor 的 instance |
 
   `INTEGRATION_HEALTH_SERVER_*`（k8s probe）的名稱、預設值不變；健康回報開啟而且不是觀察模式時，`/healthz` 改依「無法恢復」的判斷回應。
+- **外部節點（smart-health-record 0.2.0）：** 用到的外部服務在 `/status`、`/topology` 的 `externals` 呈現（Health App 0.4.0 以上的「外部」區），和程式自己的問題分開。說明見 `docs/HEALTH.md`「外部節點」。
+  - `mqtt`（`MQTT broker`，連線型）：有節點用到 mqtt route 時登記，掛在 `ingest`（`EDGE_EVENT_BACKEND=mqtt`）、`matching`（匹配廣播走 `mqtt`）、`phase`（`PHASE_BROADCAST_ENABLED=1` 且走 `mqtt`）。所有 mqtt route 共用同一條 broker 連線，所以只有一個。
+  - 連線狀態由獨立的背景執行緒每秒讀一次 `is_connected`，改變時才記錄；主迴圈卡住時仍會更新。
+  - broker 斷線時 `mqtt` 轉紅（`disconnected`），用到它的節點顯示灰色 `waiting(external_unavailable)`，不會另外轉紅；外部服務無法使用不會讓程式結束。
+  - 健康摘要 log 不列外部節點（smart-workflow 0.2.2）；外部節點的狀態改變由 smart_health 寫一行，例如 `external mqtt: ok -> unavailable (reason=disconnected)`。
+  - `HealthNodeSpec.externals` 宣告節點用到的外部服務（`HealthExternalSpec`，`mqtt_external(route)`）；app 可以登記請求型的外部節點，並以 `health_external(context, id)` 取得 recorder 記錄結果。
 - **app 擴充用的三個 context resource**（都是選填，沒有設定時行為不變；用法見 `docs/HEALTH.md`「app 擴充」）：
-  - `health_extra_dependencies`：替既有節點加上依賴（例如看板的連線狀態）。
+  - `health_extra_externals`：替既有節點加上外部節點（例如無號誌路口告示牌走 `mqtt` 時的 `dispatch`）。
   - `health_extra_nodes`：登記背景工作的節點，lane 只能是新的 `background`（非循序）或 `control`。`HealthNodeSpec` 新增 `track_stale`，`False` 時不判 stale。
   - `background_services`：在 workflow 開始前依序啟動、結束時反序停止的服務。
 - pipeline 可以用 classmethod `health_nodes(config)` 宣告自己的節點；沒有宣告的 pipeline 不貢獻節點，啟動時寫一行 INFO。

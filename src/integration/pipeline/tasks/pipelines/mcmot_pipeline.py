@@ -20,7 +20,10 @@ from integration.pipeline.tasks.nodes.matching_broadcast.task import MatchingBro
 from integration.pipeline.tasks.nodes.rules.task import RuleEvaluationTask
 from integration.pipeline.tasks.nodes.event_dispatch.task import EventDispatchTask
 from integration.pipeline.tasks.nodes.matching_broadcast.constants import MATCHING_BROADCAST_ROUTE
+from integration.runtime.health_externals import mqtt_external, uses_mqtt
 from integration.runtime.health_topology import HealthNodeSpec, record_skipped
+
+EDGE_EVENTS_ROUTE = "edge_events"
 
 
 class MCMOTPipelineTask(QuietTaskBase):
@@ -114,28 +117,35 @@ class MCMOTPipelineTask(QuietTaskBase):
 
         MCMOT 停用時這條 pipeline 不會執行 MCMOT 之後的節點（沒有 matching 結果就提早結束），
         所以 ``matching``、``format``、``rules``、``dispatch`` 也一併宣告停用，只留 ``ingest``。
+
+        edge 事件、匹配廣播走 mqtt 時，``ingest``、``matching`` 掛上外部節點 ``mqtt``。
         """
         mcmot_enabled = bool(getattr(config, "mcmot_enabled", True))
         format_enabled = mcmot_enabled and bool(getattr(getattr(config, "format_task", None), "enabled", True))
         matching_enabled = mcmot_enabled and bool(
             getattr(getattr(config, "matching_broadcast", None), "enabled", False)
         )
-        matching_dependencies = (
-            ((MATCHING_BROADCAST_ROUTE, MATCHING_BROADCAST_ROUTE),) if matching_enabled else ()
+        ingest_externals = (
+            (mqtt_external(EDGE_EVENTS_ROUTE),) if uses_mqtt(getattr(config, "edge_events", None)) else ()
+        )
+        matching_externals = (
+            (mqtt_external(MATCHING_BROADCAST_ROUTE),)
+            if matching_enabled and uses_mqtt(getattr(config, "matching_broadcast", None))
+            else ()
         )
         rules_upstream = ("format",) if format_enabled else ("mcmot",)
         return [
             HealthNodeSpec(
                 "ingest",
                 "接收 edge 事件",
-                dependencies=(("edge_events", "edge_events"),),
+                externals=ingest_externals,
                 stuck_after_s=10.0,
                 stale_reason="no_edge_events",
             ),
             HealthNodeSpec("mcmot", "跨相機追蹤", upstream=("ingest",), enabled=mcmot_enabled,
                            stuck_after_s=10.0),
             HealthNodeSpec("matching", "匹配結果廣播", upstream=("mcmot",),
-                           dependencies=matching_dependencies, enabled=matching_enabled,
+                           externals=matching_externals, enabled=matching_enabled,
                            stuck_after_s=10.0),
             HealthNodeSpec("format", "格式轉換", upstream=("mcmot",), enabled=format_enabled,
                            stuck_after_s=10.0),

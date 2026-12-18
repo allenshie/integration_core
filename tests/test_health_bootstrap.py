@@ -82,6 +82,7 @@ def test_disabled_creates_no_health_objects(monkeypatch) -> None:
     assert bootstrap.monitor is None
     assert bootstrap.status_server is None
     assert bootstrap.health is None
+    assert bootstrap.poller is None
     assert context.health is original
     assert context.health.enabled is False
     assert called == []
@@ -299,6 +300,53 @@ def test_enabled_log_lists_extra_nodes(tmp_path, loguru_messages) -> None:
     assert len(enabled) == 1
     assert "dispatch" in enabled[0]
     assert "event-api" in enabled[0]
+
+
+def test_enabled_log_lists_externals(tmp_path, loguru_messages) -> None:
+    context = _context(_config(_schedule(tmp_path)))
+
+    bootstrap = start_health_reporting(context, _settings())
+    bootstrap.stop()
+
+    enabled = [line for line in loguru_messages if "健康回報已啟用" in line]
+    assert len(enabled) == 1
+    assert "外部 mqtt" in enabled[0]
+
+
+def test_connection_externals_are_polled_until_stop(tmp_path) -> None:
+    context = _context(_config(_schedule(tmp_path)))
+    asked: list[str] = []
+    connected = {"value": False}
+
+    def is_connected(route):  # noqa: ANN001
+        asked.append(route)
+        return connected["value"]
+
+    context.set_resource("messaging_client", SimpleNamespace(is_connected=is_connected))
+
+    bootstrap = start_health_reporting(context, _settings())
+    try:
+        assert bootstrap.poller is not None and bootstrap.poller.running
+        bootstrap.poller.poll_once()
+        bootstrap.monitor.evaluate_once()
+        status = bootstrap.monitor.status()
+        assert status["externals"]["mqtt"]["state"] == "unavailable"
+        assert status["externals"]["mqtt"]["reason"] == "disconnected"
+        assert "edge_events" in asked
+    finally:
+        bootstrap.stop()
+
+    assert bootstrap.poller.running is False
+
+
+def test_no_poller_without_connection_externals(tmp_path) -> None:
+    context = _context(_config(_schedule(tmp_path), edge_events=SimpleNamespace(backend="http")))
+
+    bootstrap = start_health_reporting(context, _settings())
+    try:
+        assert bootstrap.poller is None
+    finally:
+        bootstrap.stop()
 
 
 # ------------------------------------------------------------------ background_services

@@ -9,6 +9,7 @@ from loguru import logger
 from smart_workflow import BaseTask, TaskContext, TaskResult
 
 from integration.pipeline.tasks.pipelines import MCMOTPipelineTask
+from integration.runtime.health_externals import HealthExternalSpec, mqtt_external
 from integration.runtime.health_settings import HealthSettings
 from integration.runtime.health_topology import (
     PHASE_NODE,
@@ -107,12 +108,12 @@ def test_mcmot_pipeline_declares_its_nodes() -> None:
     assert list(nodes) == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
     assert {node.lane for node in nodes.values()} == {"main"}
     assert nodes["ingest"].upstream == ()
-    assert nodes["ingest"].dependencies == (("edge_events", "edge_events"),)
+    assert nodes["ingest"].externals == (mqtt_external("edge_events"),)
     assert nodes["ingest"].stale_reason == "no_edge_events"
     assert nodes["mcmot"].upstream == ("ingest",)
     assert nodes["matching"].upstream == ("mcmot",)
     assert nodes["matching"].enabled is False
-    assert nodes["matching"].dependencies == ()
+    assert nodes["matching"].externals == ()
     assert nodes["format"].upstream == ("mcmot",)
     assert nodes["rules"].upstream == ("format",)
     assert nodes["dispatch"].upstream == ("rules",)
@@ -141,7 +142,26 @@ def test_mcmot_pipeline_nodes_follow_feature_flags() -> None:
     assert nodes["rules"].enabled is True
     assert nodes["dispatch"].enabled is True
     assert nodes["matching"].enabled is True
-    assert nodes["matching"].dependencies == (("matching_broadcast", "matching_broadcast"),)
+    assert nodes["matching"].externals == (mqtt_external("matching_broadcast"),)
+
+
+def test_mcmot_pipeline_uses_mqtt_only_for_mqtt_routes() -> None:
+    config = _config(
+        edge_events=SimpleNamespace(backend="http"),
+        matching_broadcast=SimpleNamespace(enabled=True, backend="http"),
+    )
+    nodes = _by_id(MCMOTPipelineTask.health_nodes(config))
+
+    assert nodes["ingest"].externals == ()
+    assert nodes["matching"].externals == ()
+
+    config = _config(
+        edge_events=SimpleNamespace(backend="http"),
+        matching_broadcast=SimpleNamespace(enabled=True, backend="mqtt"),
+    )
+    nodes = _by_id(MCMOTPipelineTask.health_nodes(config))
+    assert nodes["ingest"].externals == ()
+    assert nodes["matching"].externals == (mqtt_external("matching_broadcast"),)
 
 
 def test_mcmot_disabled_disables_every_downstream_node() -> None:
@@ -260,7 +280,7 @@ def test_resolve_nodes_adds_phase_node_and_main_loop_stale(tmp_path) -> None:
     # phase 在 control lane，不會顯示 lane_blocked；用 loop timeout，pipeline 卡住時才不會先誤報
     assert phase.stale_after_s == 120.0
     assert phase.enabled is True
-    assert set(phase.dependencies) == {"phase_publish"}
+    assert phase.externals == (mqtt_external("phase_publish"),)
     assert all(node.stale_after_s == 18.0 for node_id, node in nodes.items() if node_id != PHASE_NODE)
 
     override = HealthSettings.from_env(
@@ -271,42 +291,17 @@ def test_resolve_nodes_adds_phase_node_and_main_loop_stale(tmp_path) -> None:
     assert nodes[PHASE_NODE].stale_after_s == 90.0
 
 
-def test_phase_node_has_no_dependency_when_broadcast_is_disabled(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "phase_messaging",
+    [SimpleNamespace(enabled=False), SimpleNamespace(enabled=True, backend="http")],
+)
+def test_phase_node_has_no_external_without_mqtt_broadcast(tmp_path, phase_messaging) -> None:
     path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
-    config = _config(path, phase_messaging=SimpleNamespace(enabled=False))
+    config = _config(path, phase_messaging=phase_messaging)
 
     nodes = _by_id(resolve_nodes(_context(config), HealthSettings(), collect_topology(config)))
 
-    assert nodes[PHASE_NODE].dependencies == {}
-
-
-def test_route_dependencies_use_messaging_client(tmp_path) -> None:
-    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
-    config = _config(path)
-    context = _context(config)
-    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
-    check = nodes["ingest"].dependencies["edge_events"]
-
-    assert check() is None  # 還沒有 messaging client
-
-    calls: list[str] = []
-
-    def is_connected(route):  # noqa: ANN001
-        calls.append(route)
-        return {"edge_events": False, "phase_publish": True}[route]
-
-    context.set_resource("messaging_client", SimpleNamespace(is_connected=is_connected))
-    assert check() is False
-    assert nodes[PHASE_NODE].dependencies["phase_publish"]() is True
-    assert calls == ["edge_events", "phase_publish"]
-
-    def broken(route):  # noqa: ANN001
-        raise RuntimeError("boom")
-
-    context.set_resource("messaging_client", SimpleNamespace(is_connected=broken))
-    assert check() is None
-    context.set_resource("messaging_client", SimpleNamespace(is_connected=lambda route: "yes"))
-    assert check() is None
+    assert nodes[PHASE_NODE].externals == ()
 
 
 def test_enabled_follows_the_current_phase(tmp_path) -> None:
@@ -430,28 +425,53 @@ def test_enabled_callable_errors_do_not_disable(tmp_path) -> None:
     assert nodes["load"].enabled() is True
 
 
-def test_extra_dependencies_are_merged(tmp_path, loguru_messages) -> None:
+def test_extra_externals_are_merged(tmp_path, loguru_messages) -> None:
     path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
     config = _config(path)
     context = _context(config)
-
-    def board_down():
-        raise RuntimeError("board check failed")
-
     context.set_resource(
-        "health_extra_dependencies",
+        "health_extra_externals",
         {
-            "dispatch": {"board": lambda: False, "board_raw": board_down},
-            "no-such-node": {"x": lambda: True},
+            "dispatch": [mqtt_external("board_command")],
+            "ingest": [mqtt_external("edge_events"), "not-a-spec"],
+            "no-such-node": [mqtt_external("board_command")],
         },
     )
 
     nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
 
-    assert set(nodes["dispatch"].dependencies) == {"board", "board_raw"}
-    assert nodes["dispatch"].dependencies["board"]() is False
-    assert nodes["dispatch"].dependencies["board_raw"]() is None
+    assert nodes["dispatch"].externals == (mqtt_external("board_command"),)
+    assert nodes["dispatch"].external_ids == ("mqtt",)
+    assert nodes["ingest"].externals == (mqtt_external("edge_events"),)  # 相同的只留一個
     assert any("WARNING" in line and "no-such-node" in line for line in loguru_messages)
+    assert any("WARNING" in line and "not-a-spec" in line for line in loguru_messages)
+
+
+def test_extra_externals_must_be_a_mapping(tmp_path, loguru_messages) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path)
+    context = _context(config)
+    context.set_resource("health_extra_externals", ["dispatch"])
+
+    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+
+    assert nodes["dispatch"].externals == ()
+    assert any("WARNING" in line and "health_extra_externals" in line for line in loguru_messages)
+
+
+def test_statically_disabled_nodes_do_not_use_externals(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(path, mcmot_enabled=False, edge_events=SimpleNamespace(backend="http"))
+    context = _context(config)
+    context.set_resource("health_extra_externals", {"dispatch": [mqtt_external("board_command")]})
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+
+    nodes = _by_id(resolve_nodes(context, settings, collect_topology(config)))
+    assert nodes["dispatch"].externals == ()
+
+    monitor = build_health_monitor(context, settings, collect_topology(config))
+    monitor.evaluate_once()
+    assert {ext["id"] for ext in monitor.topology()["externals"]} == {"mqtt"}  # 只剩 phase 用到
 
 
 def test_build_health_monitor_registers_lanes_and_nodes(tmp_path) -> None:
@@ -473,8 +493,26 @@ def test_build_health_monitor_registers_lanes_and_nodes(tmp_path) -> None:
     assert lanes["main"]["nodes"] == ["ingest", "mcmot", "matching", "format", "rules", "dispatch"]
     assert lanes["control"]["nodes"] == [PHASE_NODE]
     nodes = {node["id"]: node for node in topology["nodes"]}
-    assert nodes["ingest"]["dependencies"] == ["edge_events"]
-    assert nodes[PHASE_NODE]["dependencies"] == ["phase_publish"]
+    assert nodes["ingest"]["externals"] == ["mqtt"]
+    assert nodes[PHASE_NODE]["externals"] == ["mqtt"]
+    assert nodes["ingest"]["dependencies"] == []
+    assert topology["externals"] == [{"id": "mqtt", "label": "MQTT broker", "kind": "mqtt"}]
+
+
+def test_build_health_monitor_without_externals_has_no_externals(tmp_path) -> None:
+    path = _schedule(tmp_path, {"mcmot": MCMOT_CLASS}, {"working": "mcmot"})
+    config = _config(
+        path,
+        edge_events=SimpleNamespace(backend="http"),
+        phase_messaging=SimpleNamespace(enabled=False),
+    )
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+
+    monitor = build_health_monitor(_context(config), settings, collect_topology(config))
+    monitor.evaluate_once()
+
+    assert "externals" not in monitor.topology()
+    assert "externals" not in monitor.status()
 
 
 # ------------------------------------------------------------------ app 登記的額外節點
@@ -561,13 +599,40 @@ def test_invalid_extra_nodes_fail_at_startup(tmp_path, extra, keyword) -> None:
     assert keyword in str(excinfo.value)
 
 
-def test_extra_nodes_accept_extra_dependencies(tmp_path) -> None:
-    config, context = _mcmot_context(tmp_path, [_api_node("event-api")])
-    context.set_resource("health_extra_dependencies", {"event-api": {"network": lambda: True}})
+def test_extra_nodes_declare_request_externals(tmp_path) -> None:
+    api = HealthExternalSpec("event-api", "Event API", "http", failure_threshold=2, probe_idle_s=60.0)
+    config, context = _mcmot_context(tmp_path, [_api_node("event-sender", externals=(api,))])
+    settings = HealthSettings.from_env({"INTEGRATION_HEALTH_INSTANCE": "unit-host"})
+    now = [0.0]
 
-    nodes = _by_id(resolve_nodes(context, HealthSettings(), collect_topology(config)))
+    monitor = build_health_monitor(context, settings, collect_topology(config), clock=lambda: now[0])
+    monitor.evaluate_once()
+    monitor.mark_ready()
+    nodes = {node["id"]: node for node in monitor.topology()["nodes"]}
 
-    assert nodes["event-api"].dependencies["network"]() is True
+    assert nodes["event-sender"]["externals"] == ["event-api"]
+    assert monitor.external("event-api").next_probe_in_s() == 0
+    recorder = monitor.external("event-api")
+    recorder.record_failure("api_server_error", "HTTP 500")
+    recorder.record_failure("api_server_error", "HTTP 500")
+    now[0] = 31.0  # 節點過了啟動寬限期才會顯示 external_unavailable
+    monitor.evaluate_once()
+    status = monitor.status()
+    assert status["externals"]["event-api"]["state"] == "unavailable"
+    assert status["nodes"]["event-sender"]["reason"] == "external_unavailable"
+
+
+def test_conflicting_external_definitions_fail_at_startup(tmp_path) -> None:
+    first = HealthExternalSpec("event-api", "Event API", "http", failure_threshold=3)
+    second = HealthExternalSpec("event-api", "Event API", "http", failure_threshold=5)
+    config, context = _mcmot_context(
+        tmp_path, [_api_node("event-sender", externals=(first,)), _api_node("other", externals=(second,))]
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        build_health_monitor(context, HealthSettings(), collect_topology(config))
+
+    assert "event-api" in str(excinfo.value)
 
 
 def test_track_stale_false_disables_stale_for_declared_nodes(tmp_path) -> None:

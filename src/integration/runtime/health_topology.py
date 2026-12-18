@@ -5,16 +5,18 @@ HealthMonitor 必須在 ``start()`` 前固定架構，所以在 workflow 啟動�
 不建立 pipeline 實例。
 
 app 另外可以用 context resource ``health_extra_nodes``（``list[HealthNodeSpec]``）登記
-背景工作的節點，只能放在 ``background`` 或 ``control`` lane，不套用 phase 條件。
+背景工作的節點，只能放在 ``background`` 或 ``control`` lane，不套用 phase 條件；用
+``health_extra_externals``（``{節點 id: [HealthExternalSpec, ...]}``）替既有節點加上外部節點。
 
-enabled 與依賴的 callable 由 smart_health 的評估執行緒呼叫：一律包成「例外時不阻塞、
-不停用」，enabled 失敗時回傳 True，依賴失敗時回傳 None（無法判斷）。
+節點用到的外部服務（MQTT broker、HTTP API）以外部節點呈現，見 ``health_externals``。
+enabled 的 callable 由 smart_health 的評估執行緒呼叫：一律包成「例外時不阻塞、不停用」，
+失敗時回傳 True。
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from loguru import logger
 from smart_health_record import HealthMonitor
@@ -22,6 +24,14 @@ from smart_workflow import TaskContext, TaskError
 from smart_workflow.health_runtime import NoopRecorder, RecorderLike
 
 from integration.pipeline.schedule import load_pipeline_schedule, load_task_class
+from integration.runtime.health_externals import (
+    HealthExternalSpec,
+    ResolvedExternal,
+    mqtt_external,
+    register_externals,
+    resolve_externals,
+    uses_mqtt,
+)
 from integration.runtime.health_settings import HealthSettings, is_valid_id
 
 LOGGER = logger.bind(component=__name__)
@@ -42,9 +52,8 @@ STARTUP_GRACE_S = 30.0
 ERROR_WINDOW_S = 30.0
 MIN_STALE_AFTER_S = 11.0  # 比 main lane 的 stuck 門檻（10 秒）長
 
-MESSAGING_CLIENT_RESOURCE = "messaging_client"
 PHASE_STATE_RESOURCE = "phase_task_state"
-EXTRA_DEPENDENCIES_RESOURCE = "health_extra_dependencies"
+EXTRA_EXTERNALS_RESOURCE = "health_extra_externals"
 EXTRA_NODES_RESOURCE = "health_extra_nodes"
 PHASE_PUBLISH_ROUTE = "phase_publish"
 
@@ -55,7 +64,8 @@ _NOOP_RECORDER = NoopRecorder()
 class HealthNodeSpec:
     """pipeline 宣告的健康節點。
 
-    ``dependencies`` 是 ``(依賴名稱, messaging route key)``，以 route 的 ``is_connected`` 判斷；
+    ``externals`` 是節點用到的外部服務（``HealthExternalSpec``）；對方無法使用時節點顯示
+    ``waiting(external_unavailable)``，不會另外轉紅。
     ``stale_after_s`` 為 None 時使用主迴圈節點的 stale 門檻；``track_stale=False`` 時不判
     stale（也不判 ``never_succeeded``），適合「沒有工作不算異常」的節點。``enabled=False``
     是靜態停用：下游解析上游時會跳過它，改接它的上游。
@@ -65,7 +75,7 @@ class HealthNodeSpec:
     label: str
     lane: str = MAIN_LANE
     upstream: tuple[str, ...] = ()
-    dependencies: tuple[tuple[str, str], ...] = ()
+    externals: tuple[HealthExternalSpec, ...] = ()
     enabled: bool = True
     stale_after_s: float | None = None
     stuck_after_s: float | None = None
@@ -83,17 +93,24 @@ class HealthTopology:
 
 @dataclass(frozen=True)
 class ResolvedNode:
-    """加上 callable 後、可以直接交給 ``HealthMonitor.add_node()`` 的節點。"""
+    """加上 callable 後、可以直接交給 ``HealthMonitor.add_node()`` 的節點。
+
+    ``externals`` 已合併 app 加上的外部節點；靜態停用（``enabled=False``）的節點不使用外部節點。
+    """
 
     node_id: str
     label: str
     lane: str
     upstream: tuple[str, ...]
-    dependencies: Mapping[str, Callable[[], bool | None]] = field(default_factory=dict)
+    externals: tuple[HealthExternalSpec, ...] = ()
     enabled: bool | Callable[[], bool] = True
     stale_after_s: float | None = None
     stuck_after_s: float | None = None
     stale_reason: str = "stale_success"
+
+    @property
+    def external_ids(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(spec.external_id for spec in self.externals))
 
 
 # ---------------------------------------------------------------- recorder helpers
@@ -189,27 +206,6 @@ def _guard_enabled(fn: Callable[[], bool]) -> Callable[[], bool]:
     return _enabled
 
 
-def _guard_dependency(fn: Callable[[], Any]) -> Callable[[], bool | None]:
-    def _dependency() -> bool | None:
-        try:
-            value = fn()
-        except Exception:  # noqa: BLE001 - 判斷失敗時視為無法判斷
-            return None
-        return value if isinstance(value, bool) else None
-
-    return _dependency
-
-
-def _route_dependency(context: Any, route_key: str) -> Callable[[], bool | None]:
-    def _connected() -> bool | None:
-        client = context.get_resource(MESSAGING_CLIENT_RESOURCE)
-        if client is None:
-            return None
-        return client.is_connected(route_key)
-
-    return _guard_dependency(_connected)
-
-
 def _phase_enabled(context: Any, node_id: str, phase_nodes: Mapping[str, frozenset[str]]):
     def _enabled() -> bool:
         state = context.get_resource(PHASE_STATE_RESOURCE)
@@ -225,12 +221,13 @@ def phase_node_spec(config: Any) -> HealthNodeSpec:
     """phase 節點：只記錄「判斷 phase＋需要時推播」，不包含 pipeline 的執行。"""
     phase_cfg = getattr(config, "phase_messaging", None)
     broadcast_enabled = bool(getattr(phase_cfg, "enabled", True)) if phase_cfg is not None else True
-    dependencies = ((PHASE_PUBLISH_ROUTE, PHASE_PUBLISH_ROUTE),) if broadcast_enabled else ()
+    # 廣播走 mqtt 時才用到 broker；http 推播的失敗由 phase 節點自己記錄（publish_failed）
+    externals = (mqtt_external(PHASE_PUBLISH_ROUTE),) if broadcast_enabled and uses_mqtt(phase_cfg) else ()
     return HealthNodeSpec(
         PHASE_NODE,
         "phase 判斷與推播",
         lane=CONTROL_LANE,
-        dependencies=dependencies,
+        externals=externals,
         stuck_after_s=PHASE_STUCK_AFTER_S,
     )
 
@@ -259,29 +256,30 @@ def effective_upstream(spec: HealthNodeSpec, nodes: Mapping[str, HealthNodeSpec]
     return tuple(result)
 
 
-def _extra_dependencies(context: Any, known: Iterable[str]) -> dict[str, dict[str, Callable]]:
-    raw = context.get_resource(EXTRA_DEPENDENCIES_RESOURCE)
+def _extra_externals(context: Any, known: Iterable[str]) -> dict[str, list[HealthExternalSpec]]:
+    """讀 ``health_extra_externals``；節點不存在或格式不對時寫 WARNING 並忽略。"""
+    raw = context.get_resource(EXTRA_EXTERNALS_RESOURCE)
     if not raw:
         return {}
     if not isinstance(raw, Mapping):
-        LOGGER.warning(f"{EXTRA_DEPENDENCIES_RESOURCE} 必須是 {{節點: {{名稱: callable}}}}，已忽略")
+        LOGGER.warning(f"{EXTRA_EXTERNALS_RESOURCE} 必須是 {{節點: [HealthExternalSpec, ...]}}，已忽略")
         return {}
     known_ids = set(known)
-    result: dict[str, dict[str, Callable]] = {}
-    for node_id, deps in raw.items():
+    result: dict[str, list[HealthExternalSpec]] = {}
+    for node_id, specs in raw.items():
         if node_id not in known_ids:
-            LOGGER.warning(f"{EXTRA_DEPENDENCIES_RESOURCE}：健康節點 {node_id} 不存在，已忽略")
+            LOGGER.warning(f"{EXTRA_EXTERNALS_RESOURCE}：健康節點 {node_id} 不存在，已忽略")
             continue
-        if not isinstance(deps, Mapping):
-            LOGGER.warning(f"{EXTRA_DEPENDENCIES_RESOURCE}：節點 {node_id} 的依賴必須是 mapping，已忽略")
+        if isinstance(specs, (str, bytes)) or not isinstance(specs, Sequence):
+            LOGGER.warning(f"{EXTRA_EXTERNALS_RESOURCE}：節點 {node_id} 的外部節點必須是 list，已忽略")
             continue
-        for name, fn in deps.items():
-            if not isinstance(name, str) or not is_valid_id(name) or not callable(fn):
+        for spec in specs:
+            if not isinstance(spec, HealthExternalSpec):
                 LOGGER.warning(
-                    f"{EXTRA_DEPENDENCIES_RESOURCE}：節點 {node_id} 的依賴 {name!r} 格式錯誤，已忽略"
+                    f"{EXTRA_EXTERNALS_RESOURCE}：節點 {node_id} 的外部節點 {spec!r} 不是 HealthExternalSpec，已忽略"
                 )
                 continue
-            result.setdefault(node_id, {})[name] = fn
+            result.setdefault(node_id, []).append(spec)
     return result
 
 
@@ -340,18 +338,12 @@ def resolve_nodes(
     extra_ids = {spec.node_id for spec in extra_nodes}
     specs += extra_nodes
     by_id = {spec.node_id: spec for spec in specs}
-    extra = _extra_dependencies(context, (spec.node_id for spec in specs))
+    extra = _extra_externals(context, (spec.node_id for spec in specs))
 
     resolved: list[ResolvedNode] = []
     for spec in specs:
-        dependencies: dict[str, Callable[[], bool | None]] = {
-            name: _route_dependency(context, route) for name, route in spec.dependencies
-        }
-        for name, fn in extra.get(spec.node_id, {}).items():
-            if name in dependencies:
-                LOGGER.warning(f"{EXTRA_DEPENDENCIES_RESOURCE}：節點 {spec.node_id} 已有依賴 {name}，已忽略")
-                continue
-            dependencies[name] = _guard_dependency(fn)
+        # 相同的宣告只留一個；靜態停用的節點不會執行，也就不使用外部節點
+        externals = tuple(dict.fromkeys((*spec.externals, *extra.get(spec.node_id, ())))) if spec.enabled else ()
 
         enabled: bool | Callable[[], bool]
         if not spec.enabled:
@@ -367,7 +359,7 @@ def resolve_nodes(
                 label=spec.label,
                 lane=spec.lane,
                 upstream=effective_upstream(spec, by_id),
-                dependencies=dependencies,
+                externals=externals,
                 enabled=enabled,
                 stale_after_s=_stale_after(spec, settings, stale),
                 stuck_after_s=spec.stuck_after_s,
@@ -377,32 +369,42 @@ def resolve_nodes(
     return resolved
 
 
+def node_externals(nodes: Iterable[ResolvedNode]) -> list[ResolvedExternal]:
+    """節點用到的外部節點，同 id 只一份；定義不同時啟動失敗。"""
+    return resolve_externals(spec for node in nodes for spec in node.externals)
+
+
 def build_health_monitor(
     context: TaskContext,
     settings: HealthSettings,
     topology: HealthTopology,
     *,
     clock: Callable[[], float] = time.monotonic,
+    nodes: Sequence[ResolvedNode] | None = None,
 ) -> HealthMonitor:
+    """建立 HealthMonitor；``nodes`` 是 ``resolve_nodes()`` 的結果，沒有給時在這裡解析。"""
+    if nodes is None:
+        nodes = resolve_nodes(context, settings, topology)
+    externals = node_externals(nodes)
     monitor = HealthMonitor(
         settings.service,
         settings.resolve_instance(),
         wait_for_ready=True,
         clock=clock,
     )
-    nodes = resolve_nodes(context, settings, topology)
     lanes = list(LANES)
     if any(node.lane == BACKGROUND_LANE for node in nodes):
         lanes.append(BACKGROUND_LANE_SPEC)
     for lane_id, label, sequential in lanes:
         monitor.add_lane(lane_id, label, sequential=sequential)
+    register_externals(monitor, externals)
     for node in nodes:
         monitor.add_node(
             node.node_id,
             node.label,
             node.lane,
             upstream=node.upstream,
-            dependencies=dict(node.dependencies),
+            externals=node.external_ids,
             enabled=node.enabled,
             stale_after_s=node.stale_after_s,
             stuck_after_s=node.stuck_after_s,
@@ -421,12 +423,14 @@ __all__ = [
     "HealthNodeSpec",
     "HealthTopology",
     "ResolvedNode",
+    "HealthExternalSpec",
     "build_health_monitor",
     "collect_topology",
     "derive_stale_after",
     "effective_upstream",
     "extra_node_specs",
     "health_recorder",
+    "node_externals",
     "phase_node_spec",
     "record_skipped",
     "resolve_nodes",

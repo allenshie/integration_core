@@ -2,6 +2,8 @@
 
 INTEGRATION_HEALTH_ENABLED=0 時什麼都不建立：沒有 HealthMonitor、沒有 StatusServer，
 ``TaskContext.health`` 維持 smart-workflow 的 no-op，行為和導入前相同。
+
+有連線型的外部節點（例如 ``mqtt``）時，另外啟動 ``ConnectionPoller`` 每秒讀一次連線狀態。
 """
 from __future__ import annotations
 
@@ -14,8 +16,15 @@ from loguru import logger
 from smart_health_record import HealthMonitor, StatusServer
 from smart_workflow import HealthRuntime, TaskContext
 
+from integration.runtime.health_externals import ConnectionPoller
 from integration.runtime.health_settings import HealthSettings
-from integration.runtime.health_topology import PHASE_NODE, build_health_monitor, collect_topology
+from integration.runtime.health_topology import (
+    PHASE_NODE,
+    build_health_monitor,
+    collect_topology,
+    node_externals,
+    resolve_nodes,
+)
 
 LOGGER = logger.bind(component=__name__)
 
@@ -68,9 +77,12 @@ class HealthBootstrap:
     monitor: HealthMonitor | None = None
     status_server: StatusServer | None = None
     health: HealthRuntime | None = None
+    poller: ConnectionPoller | None = None
 
     def stop(self) -> None:
-        """依序停止 StatusServer、HealthMonitor；各自攔截例外，不影響其他清理。"""
+        """依序停止外部節點的輪詢、StatusServer、HealthMonitor；各自攔截例外，不影響其他清理。"""
+        if self.poller is not None:
+            _stop("外部節點輪詢", self.poller.stop)
         if self.status_server is not None:
             _stop("StatusServer", self.status_server.stop)
         if self.monitor is not None:
@@ -92,9 +104,15 @@ def start_health_reporting(context: TaskContext, settings: HealthSettings) -> He
 
     bridge_health_logs()
     topology = collect_topology(context.config)
-    monitor = build_health_monitor(context, settings, topology)
+    nodes = resolve_nodes(context, settings, topology)
+    externals = node_externals(nodes)
+    monitor = build_health_monitor(context, settings, topology, nodes=nodes)
     monitor.start()
     bootstrap.monitor = monitor
+    poller = ConnectionPoller(context, monitor, externals)
+    if poller.has_targets:
+        poller.start()
+        bootstrap.poller = poller
 
     if settings.status_port is not None:
         server = StatusServer(monitor, port=settings.status_port, host=settings.status_host)
@@ -123,9 +141,10 @@ def start_health_reporting(context: TaskContext, settings: HealthSettings) -> He
         if node["id"] not in topology.nodes and node["id"] != PHASE_NODE
     ]
     extra_text = f"、{', '.join(extra)}" if extra else ""
+    external_text = f"；外部 {', '.join(item.spec.external_id for item in externals)}" if externals else ""
     LOGGER.info(
-        f"健康回報已啟用：service={settings.service} 節點 {', '.join(topology.nodes) or '-'}、phase{extra_text}；"
-        f"loop timeout {settings.loop_timeout_s:g} 秒"
+        f"健康回報已啟用：service={settings.service} 節點 {', '.join(topology.nodes) or '-'}、phase{extra_text}"
+        f"{external_text}；loop timeout {settings.loop_timeout_s:g} 秒"
     )
     if not settings.exit_on_failure:
         LOGGER.warning("健康回報為觀察模式（INTEGRATION_HEALTH_EXIT_ON_FAILURE=0）：判斷為無法恢復時不結束程式")
