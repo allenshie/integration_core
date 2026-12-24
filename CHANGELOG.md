@@ -47,9 +47,11 @@
 - pipeline 可以用 classmethod `health_nodes(config)` 宣告自己的節點；沒有宣告的 pipeline 不貢獻節點，啟動時寫一行 INFO。
 - **啟動時的環境變數檢查：** 新的 `integration.env_rules`（只用標準函式庫）登記程式讀取的所有鍵（型別、分類、預設值、舊名、已移除），`main()` 在載入設定之前檢查，直接執行 `python main.py` 時也在載入設定之前。只寫 log、**不擋啟動**：沒有問題時一行 INFO，有問題時一行 WARNING 摘要加每項一行（型別錯誤、條件式必填、範本的佔位字串、前綴內的未知鍵與最相近的鍵名、舊名、已移除的鍵）。str 與帳密的值不寫進 log。app 以 `register()`、`register_prefixes()` 加入自己的鍵與前綴。規則見 `docs/ENV.md`「啟動時的檢查」。
 - **`TRAJECTORY_INCLUDE_BOXES`（預設 `0`）：** 開啟時 `TrajectoryStore` 保留每個軌跡點的偵測框，並以 `local_boxes` 送給 MCMOT，供 `policies.continuity.edge_cut`（畫面邊緣換車時切斷軌跡）使用。關閉時不保留也不送出。
+- **`MCMOT_LOG_LEVEL`（預設 `WARNING`）：** 只限制 MCMOT 的 log 等級，說明見 `docs/ENV.md`「MC-MOT」。
 
 ### 行為改變
 
+- **log 變少：** MCMOT 的 INFO（啟動過程、每批摘要、單一物件的發號與接續結果）預設不再輸出，要看時設 `MCMOT_LOG_LEVEL=INFO`。沒有追蹤編號的偵測框原本每筆兩行 WARNING，改為每 60 秒一行 INFO `untracked_edge_detections`，逐筆內容降為 DEBUG；格式錯誤的偵測框照舊逐筆寫 WARNING，但不再多寫一行數量。
 - 軌跡只從最舊的一端移除過期的點，已是標準格式的軌跡整條檢查一次就送出，不再逐點重建；`MCMOTEngine` 送出的 `local_trajectory` 因此是 tuple（原本是 list），內容不變。
 - **以代碼 70 結束：** 健康回報開啟時（預設），下列情況判斷為無法恢復，寫一行 CRITICAL 後以代碼 70 結束程式，交給 k8s 或 systemd 重啟。觀察模式（`INTEGRATION_HEALTH_EXIT_ON_FAILURE=0`）只寫 CRITICAL，不結束。
 

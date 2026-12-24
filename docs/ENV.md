@@ -71,6 +71,7 @@
 | `MCMOT_ENABLED` | `1` | 是否執行跨相機追蹤（MCMOT）。關閉時 MCMOT pipeline 每輪只接收 edge 事件，之後的節點不執行（健康節點顯示停用）。 |
 | `MCMOT_TRACKING_CONFIG_PATH` | *(未設定)* | MCMOT 追蹤策略設定檔。`MCMOT_ENABLED` 開啟時必填，缺少時啟動失敗。相對路徑以 `CONFIG_ROOT` 為基準。 |
 | `MCMOT_CAMERA_CONFIG_PATH` | *(未設定)* | MCMOT camera／scene 設定檔。`MCMOT_ENABLED` 開啟時必填，缺少時啟動失敗。相對路徑以 `CONFIG_ROOT` 為基準。 |
+| `MCMOT_LOG_LEVEL` | `WARNING` | 只限制 MCMOT 的 log 等級，可選值同 `LOG_LEVEL`；其他值改用 `WARNING`。設為 `INFO` 時多出 MCMOT 的啟動過程、每批摘要（`matching_batch_summary`）與單一物件的發號、接續結果；不會比 `LOG_LEVEL` 輸出更多，要看 `DEBUG` 時兩個都要設。每 60 秒一行的 `gallery_state_sizes`，以及下面三個開關的報表不受它限制。 |
 | `MCMOT_MATCHING_SUMMARY` | `0` | 由 MCMOT 讀取：每次 matching 輸出詳細摘要表格（見 [MCMOT_MATCHING_SUMMARY.md](MCMOT_MATCHING_SUMMARY.md)）。MCMOT 只認 `1`、`true`、`yes`、`on`。 |
 | `MCMOT_MATCHING_DIAGNOSTICS` | `0` | 由 MCMOT 讀取：輸出 matching 診斷表格（cost matrix、候選、對應）。 |
 | `MCMOT_MATCHING_DIAGNOSTICS_CAMERAS` | *(全部相機)* | 由 MCMOT 讀取：只對這些相機輸出 matching 診斷，以逗號分隔；未設定、`all` 或 `*` 為全部相機。 |
@@ -79,6 +80,8 @@
 MCMOT 的兩份設定檔由部署環境提供，不放在 integration_core repo；MCMOT 的執行實體固定為 `MCMOTEngine`。
 
 ## 軌跡保存
+
+沒有追蹤編號的偵測框（edge 的追蹤器還沒確認的物件）不會寫入，每 60 秒合併成一行 INFO：`untracked_edge_detections window=60s total=<總數> <camera_id>=<數量> …`；逐筆內容為 DEBUG。
 
 edge 事件寫入的軌跡資料（`TrajectoryStore`）的保留與生命週期。
 

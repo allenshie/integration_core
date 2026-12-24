@@ -77,8 +77,8 @@ def test_main_checks_environment_before_loading_config(monkeypatch) -> None:
 
     calls: list[str] = []
     monkeypatch.setattr(entry, "log_env_check", lambda: calls.append("check"))
-    monkeypatch.setattr(entry, "load_config", lambda: calls.append("load") or SimpleNamespace(log_level="INFO"))
-    monkeypatch.setattr(entry, "setup_logging", lambda level: None)
+    monkeypatch.setattr(entry, "load_config", lambda: calls.append("load") or SimpleNamespace(log_level="INFO", mcmot_log_level="WARNING"))
+    monkeypatch.setattr(entry, "setup_logging", lambda level, mcmot_level: None)
     monkeypatch.setattr(entry, "run_daemon", lambda config, context=None: calls.append("run"))
 
     assert entry.main() == 0
@@ -90,10 +90,10 @@ def test_main_with_given_config_still_checks_environment(monkeypatch) -> None:
 
     calls: list[str] = []
     monkeypatch.setattr(entry, "log_env_check", lambda: calls.append("check"))
-    monkeypatch.setattr(entry, "setup_logging", lambda level: None)
+    monkeypatch.setattr(entry, "setup_logging", lambda level, mcmot_level: None)
     monkeypatch.setattr(entry, "run_daemon", lambda config, context=None: calls.append("run"))
 
-    entry.main(config=SimpleNamespace(log_level="INFO"))
+    entry.main(config=SimpleNamespace(log_level="INFO", mcmot_log_level="WARNING"))
 
     assert calls == ["check", "run"]
 

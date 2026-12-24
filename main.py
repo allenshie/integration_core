@@ -70,6 +70,12 @@ LOG_FORMAT = (
     "<level>{message}</level>"
 )
 _LOG_LEVELS = {"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}
+# 不受 MCMOT_LOG_LEVEL 限制（仍受 LOG_LEVEL 限制）：每 60 秒一行的物件數量，以及另有開關的診斷報表。
+_MCMOT_UNRESTRICTED_MODULES = (
+    "mcmot.core.mcmot.telemetry.state_sizes",
+    "mcmot.core.mcmot.gallery_components.matching_diagnostics",
+    "mcmot.services.matching_report",
+)
 
 
 def safe_loop_interval_seconds(value: float) -> float:
@@ -80,16 +86,21 @@ def safe_loop_interval_seconds(value: float) -> float:
         return 0.01
 
 
-def setup_logging(level: str = "INFO") -> None:
+def setup_logging(level: str = "INFO", mcmot_level: str = "WARNING") -> None:
+    """設定終端機 log。``mcmot_level`` 只再限制 MCMOT，不會比 ``level`` 輸出更多。"""
     level_name = str(level or "INFO").upper()
     if level_name not in _LOG_LEVELS:
         level_name = "INFO"
+    mcmot_level_name = str(mcmot_level or "WARNING").upper()
+    if mcmot_level_name not in _LOG_LEVELS:
+        mcmot_level_name = "WARNING"
 
     logger.remove()
     logger.add(
         sys.stderr,
         level=level_name,
         format=LOG_FORMAT,
+        filter={"mcmot": mcmot_level_name, **dict.fromkeys(_MCMOT_UNRESTRICTED_MODULES, True)},
         colorize=sys.stderr.isatty(),
         backtrace=False,
         diagnose=False,
@@ -187,7 +198,7 @@ def main(config: AppConfig | None = None, context: TaskContext | None = None) ->
     log_env_check()
     if config is None:
         config = load_config()
-    setup_logging(config.log_level)
+    setup_logging(config.log_level, config.mcmot_log_level)
     run_daemon(config, context=context)
     return 0
 

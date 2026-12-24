@@ -33,6 +33,7 @@ SPECS = (
     entry("GLOBAL_MAP_VIS_CONFIG_PATH", "str", "F"),
     entry("GLOBAL_MAP_VIS_ENABLED", "bool", "F", "0"),
     entry("LOOP_INTERVAL_SECONDS", "float", "F", "5"),
+    entry("MCMOT_LOG_LEVEL", "enum", "F", "WARNING", choices=LOG_LEVELS, match="upper"),
     entry("MCMOT_MATCHING_DIAGNOSTICS", "bool", "F", "0"),  # 由 MCMOT 讀取
     entry("MCMOT_MATCHING_DIAGNOSTICS_CAMERAS", "str", "F"),  # 由 MCMOT 讀取
     entry("MCMOT_MATCHING_REPORT_DIAGNOSTICS", "bool", "F", "0"),  # 由 MCMOT 讀取

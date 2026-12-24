@@ -320,3 +320,10 @@ def test_parse_bool_uses_default_for_blank_and_unrecognized(default: bool) -> No
     values = (None, "", " ", "enable", "flase", "1", "off", " Yes ", "ON")
 
     assert [parse_bool(v, default) for v in values] == [default] * 5 + [True, False, True, True]
+
+
+def test_invalid_level_message_names_the_default_of_that_key() -> None:
+    messages = {i.key: i.message for i in check_env({"LOG_LEVEL": "x", "MCMOT_LOG_LEVEL": "x"})}
+
+    assert "程式會改用 INFO" in messages["LOG_LEVEL"]
+    assert "程式會改用 WARNING" in messages["MCMOT_LOG_LEVEL"]

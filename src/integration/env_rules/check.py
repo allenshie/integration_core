@@ -147,7 +147,7 @@ def _type_message(spec: KeySpec, value: str) -> Optional[str]:
         return None
     if spec.type == "enum":
         if _normalize(spec, value) not in spec.choices:
-            fallback = "，程式會改用 INFO" if spec.choices == LOG_LEVELS else ""
+            fallback = f"，程式會改用 {spec.default}" if spec.choices == LOG_LEVELS else ""
             return f"不是可選的值{_shown(spec, value)}，可選 {'、'.join(spec.choices)}{fallback}"
         return None
     converter = float if spec.type == "float" else int if spec.type in {"int", "port"} else None

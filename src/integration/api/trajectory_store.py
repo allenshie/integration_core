@@ -18,6 +18,8 @@ from typing import Any, Collection, Iterable, Literal, Mapping, Sequence, TypeAl
 
 from loguru import logger
 
+from integration.api.untracked_report import UntrackedReport
+
 
 TrajectoryPoint: TypeAlias = tuple[Any, float, float]
 Point: TypeAlias = tuple[float, float]
@@ -261,6 +263,7 @@ class TrajectoryStore:
         self._removed: deque[tuple[ObjectKey, Any]] = deque(maxlen=max_removed_records)
         self._watermark = 0
         self._acknowledged_watermark = 0
+        self._untracked = UntrackedReport()
 
     def append_events(self, events: Iterable[DetectionEvent | Mapping[str, Any]]) -> int:
         """Append detections and return the resulting high watermark.
@@ -485,6 +488,10 @@ class TrajectoryStore:
         deletion gate is the consumer acknowledgement watermark maintained by
         :meth:`ack`.
         """
+        with self._lock:
+            untracked = self._untracked.pop_due()
+        if untracked is not None:
+            LOGGER.info(untracked)
         return self.sweep(now)
 
     def lifecycle_state(self, camera_id: str, local_id: str | int) -> LifecycleState:
@@ -682,7 +689,6 @@ class TrajectoryStore:
         of being allowed to fail the whole ingestion batch.
         """
 
-        skipped_by_camera: dict[str, int] = {}
         for event in events:
             if not isinstance(event, Mapping):
                 LOGGER.warning(
@@ -697,7 +703,6 @@ class TrajectoryStore:
             for detection_index, detection in enumerate(detections):
                 if not isinstance(detection, Mapping):
                     camera_id = str(event.get("camera_id") or "<unknown>")
-                    skipped_by_camera[camera_id] = skipped_by_camera.get(camera_id, 0) + 1
                     LOGGER.warning(
                         "skip edge detection without mapping shape "
                         f"camera_id={camera_id} session_id={event.get('session_id')} "
@@ -708,8 +713,10 @@ class TrajectoryStore:
                 local_id = self._resolve_edge_local_id(detection)
                 if local_id is None:
                     camera_id = str(event.get("camera_id") or "<unknown>")
-                    skipped_by_camera[camera_id] = skipped_by_camera.get(camera_id, 0) + 1
-                    LOGGER.warning(
+                    # Expected until the edge tracker confirms the track; summed up by maintenance().
+                    with self._lock:
+                        self._untracked.add(camera_id)
+                    LOGGER.debug(
                         "skip untracked edge detection "
                         f"camera_id={camera_id} session_id={event.get('session_id')} "
                         f"frame_seq={event.get('frame_seq')} detection_index={detection_index} "
@@ -734,7 +741,6 @@ class TrajectoryStore:
                     self.append_events([merged])
                 except (TypeError, ValueError) as exc:
                     camera_id = str(event.get("camera_id") or "<unknown>")
-                    skipped_by_camera[camera_id] = skipped_by_camera.get(camera_id, 0) + 1
                     LOGGER.warning(
                         "skip malformed edge detection "
                         f"camera_id={camera_id} session_id={event.get('session_id')} "
@@ -742,8 +748,6 @@ class TrajectoryStore:
                         f"reason={exc}"
                     )
 
-        if skipped_by_camera:
-            LOGGER.warning(f"skipped untrackable edge detections by camera={skipped_by_camera}")
         with self._lock:
             return self._watermark
 

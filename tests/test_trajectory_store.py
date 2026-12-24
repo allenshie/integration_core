@@ -81,8 +81,7 @@ def test_edge_events_without_track_id_are_skipped_without_failing_valid_objects(
     assert high == 1
     assert len(snapshot.objects) == 1
     assert snapshot.objects[0].local_id == "7"
-    assert "skip untracked edge detection" in output.getvalue()
-    assert "camera_id=cam-1" in output.getvalue()
+    assert output.getvalue() == ""
 
 
 def test_edge_events_use_track_id_when_local_id_alias_is_null():
@@ -112,7 +111,7 @@ def test_edge_events_with_only_untracked_detections_do_not_advance_watermark():
 
     assert high == 0
     assert store.snapshot_since(0).objects == ()
-    assert "skipped untrackable edge detections" in output.getvalue()
+    assert output.getvalue() == ""
 
 
 def test_snapshot_watermark_ack_and_new_revision_are_safe():

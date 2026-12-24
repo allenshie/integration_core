@@ -98,3 +98,58 @@ def test_mcmot_matching_summary_info_reaches_app_sink(monkeypatch):
         assert "INFO" in rendered
     finally:
         _remove_handlers(handler_ids)
+
+
+def _render(monkeypatch, *levels: str) -> str:
+    """設定 log 後，以 MCMOT 各模組與 app 的名義各寫幾行，回傳輸出。"""
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", output)
+    setup_logging(*levels)
+    handler_ids = set(logger._core.handlers)
+    try:
+        for module in (
+            "mcmot.core.mcmot.telemetry.batch_log",
+            "mcmot.core.mcmot.telemetry.state_sizes",
+            "mcmot.core.mcmot.gallery_components.matching_diagnostics",
+            "integration.pipeline.pipeline",
+        ):
+            named = logger.patch(lambda record, name=module: record.update(name=name))
+            # loguru 以呼叫端的 __name__ 過濾，所以在同名的 namespace 裡呼叫。
+            for level in ("debug", "info", "warning"):
+                exec(f"log.{level}('{module.rsplit('.', 1)[-1]}-{level}')", {"__name__": module, "log": named})
+    finally:
+        _remove_handlers(handler_ids)
+    return output.getvalue()
+
+
+def test_mcmot_info_is_hidden_by_default_but_warnings_and_periodic_sizes_stay(monkeypatch):
+    rendered = _render(monkeypatch, "INFO")
+
+    assert "batch_log-info" not in rendered
+    assert "batch_log-warning" in rendered
+    assert "state_sizes-info" in rendered
+    # 診斷表格另有自己的開關（MCMOT_MATCHING_DIAGNOSTICS），開啟時不可被擋掉。
+    assert "matching_diagnostics-info" in rendered
+    assert "pipeline-info" in rendered
+    assert "-debug" not in rendered
+
+
+def test_mcmot_log_level_shows_per_object_results(monkeypatch):
+    rendered = _render(monkeypatch, "INFO", "INFO")
+
+    assert "batch_log-info" in rendered
+    assert "batch_log-debug" not in rendered
+
+
+def test_mcmot_log_level_cannot_go_below_the_global_level(monkeypatch):
+    rendered = _render(monkeypatch, "WARNING", "DEBUG")
+
+    assert "batch_log-info" not in rendered
+    assert "batch_log-warning" in rendered
+
+
+def test_invalid_mcmot_log_level_falls_back_to_warning(monkeypatch):
+    rendered = _render(monkeypatch, "INFO", "verbose")
+
+    assert "batch_log-info" not in rendered
+    assert "batch_log-warning" in rendered

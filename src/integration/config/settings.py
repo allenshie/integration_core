@@ -263,6 +263,7 @@ class AppConfig:
     edge_event_max_age_seconds: float = float(os.getenv("EDGE_EVENT_MAX_AGE", "5"))
     pipeline_schedule_path: str | None = _env_path("PIPELINE_SCHEDULE_PATH")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    mcmot_log_level: str = os.getenv("MCMOT_LOG_LEVEL", "WARNING")
     mcmot_enabled: bool = _env_bool("MCMOT_ENABLED", True)
     global_map_visualization_enabled: bool = _env_bool("GLOBAL_MAP_VIS_ENABLED", False)
     global_map_visualization_config_path: str | None = _env_path("GLOBAL_MAP_VIS_CONFIG_PATH")
@@ -337,6 +338,7 @@ def load_config() -> AppConfig:
     )
     config.global_map_visualization_config_path = _env_path("GLOBAL_MAP_VIS_CONFIG_PATH")
     config.log_level = config.log_level.upper()
+    config.mcmot_log_level = config.mcmot_log_level.upper()
     config.edge_event_host = config.edge_events.host
     config.edge_event_port = config.edge_events.port
     config.edge_event_max_age_seconds = config.edge_events.max_age_seconds

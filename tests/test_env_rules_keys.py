@@ -110,8 +110,8 @@ def test_key_counts_per_category() -> None:
     for spec in KEYS.values():
         counts[spec.category] = counts.get(spec.category, 0) + 1
 
-    assert counts == {"A": 2, "B": 2, "C": 24, "D": 17, "E": 7, "F": 33, "G": 6, "H": 21}
-    assert len(KEYS) == 112
+    assert counts == {"A": 2, "B": 2, "C": 24, "D": 17, "E": 7, "F": 34, "G": 6, "H": 21}
+    assert len(KEYS) == 113
 
 
 def test_legacy_names_point_to_current_keys() -> None:
@@ -237,6 +237,7 @@ d = DiagnosticsSettings.from_env({})
 values = {
     "APP_TIMEZONE": str(c.timezone),
     "LOG_LEVEL": c.log_level,
+    "MCMOT_LOG_LEVEL": c.mcmot_log_level,
     "LOOP_INTERVAL_SECONDS": c.loop_interval_seconds,
     "PIPELINE_SUMMARY_INTERVAL_SECONDS": c.pipeline_summary_interval_seconds,
     "NON_WORKING_IDLE_SECONDS": c.non_working_idle_seconds,
