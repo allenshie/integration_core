@@ -108,7 +108,7 @@
 ### 升級注意事項（smart_warehouse_app 等使用 integration_core 的 app）
 
 - **MCMOT 需先升級到 `37c4c2e`，才可開啟 `TRAJECTORY_INCLUDE_BOXES`**；舊版會拒收每個物件，沒有任何全域編號，而且程式不會停止。退回舊版時先關閉這個變數，再退回程式；MCMOT 設定檔也要一起退回，舊版不認得新的 `continuity` 設定，會啟動失敗。
-- MCMOT 的新功能預設關閉，但沿用舊設定檔時，輸出仍和 `9b0a04b` 不同；要得到預期結果需同時更新 MCMOT 設定檔。
+- MCMOT 的新功能預設關閉，但沿用舊設定檔時，輸出仍和 `9b0a04b` 不同；要得到預期結果需同時更新 MCMOT 設定檔。開啟 `edge_cut` 時，每台啟用的相機都要設定 `image_size`，否則 MCMOT 初始化失敗（見 `docs/ENV.md`「軌跡保存」）。
 - 健康回報預設開啟：判斷為無法恢復時程式會以代碼 70 結束。只想先觀察時設 `INTEGRATION_HEALTH_EXIT_ON_FAILURE=0`。
 - app 自己讀的環境變數要用 `integration.env_rules.register()` 註冊（前綴用 `register_prefixes()`），否則落在 integration_core 前綴內的鍵（例如 `PIPELINE_`、`INTEGRATION_`）會出現「不是程式認得的鍵」警告；只是警告，不影響執行。
 - `MONITOR_ENDPOINT` 不再有作用，健康狀態改看 `/status`（設定 `INTEGRATION_HEALTH_STATUS_PORT`）與健康摘要 log。用到 `AppConfig.monitor_endpoint`、`monitor_service_name` 或 `MqttConfig.enabled` 的程式要刪除這些參照。

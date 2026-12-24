@@ -95,11 +95,12 @@ edge 事件寫入的軌跡資料（`TrajectoryStore`）的保留與生命週期�
 
 四個生命週期門檻不能是負數，而且要 idle ≤ grace ≤ expire ≤ remove；`TRAJECTORY_RETENTION_SECONDS`、`TRAJECTORY_MAX_POINTS`、`TRAJECTORY_MAX_REMOVED_RECORDS` 必須大於 0。不符合時啟動失敗。
 
-**`TRAJECTORY_INCLUDE_BOXES` 的開關順序：**
+**`TRAJECTORY_INCLUDE_BOXES` 的前提與開關順序：**
 
 - MCMOT 需為 `37c4c2e` 以上才可開啟。舊版 MCMOT 不認得偵測框欄位，會拒收每個物件，結果是完全沒有全域編號，而且程式不會停止。
 - 升級時最後開啟；退回舊版時最先關閉。
-- 設定檔已開啟 `edge_cut` 但沒有開啟這個變數時，不會報錯，只是畫面邊緣的切斷沒有作用。
+- MCMOT 設定開啟 `edge_cut` 時，camera scene config 中每台啟用的相機都要設定 `image_size: [寬, 高]`，單位和 edge 送來的偵測框座標相同；缺少時 MCMOT 初始化失敗。
+- 設定檔已開啟 `edge_cut` 但沒有開啟這個變數時，MCMOT 照常執行，但畫面邊緣的切斷沒有作用，log 會出現警告 `edge_cut_without_boxes`。
 
 ## 全域地圖視覺化（可選）
 

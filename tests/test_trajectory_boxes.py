@@ -12,7 +12,7 @@ import pytest
 from integration.api.trajectory_store import TrajectoryStore
 from integration.config.settings import AppConfig
 from integration.pipeline.tasks.nodes.tracking import engine
-from mcmot.core.contracts import LocalTrajectorySnapshot
+from mcmot.core.contracts import TrajectorySnapshotEnvelope
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -91,15 +91,31 @@ def test_sweep_keeps_the_last_unacknowledged_box_and_then_empties():
     assert len(state.local_trajectory) == len(state.local_boxes) == 0
 
 
-def test_mcmot_accepts_the_serialized_snapshot():
-    store = TrajectoryStore(include_boxes=True)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mcmot_accepts_the_exact_payload_sent_by_the_engine(enabled):
+    sent = {}
+
+    class _Facade:
+        def process_trajectory_snapshot(self, **payload):
+            sent.update(payload)
+            return {"success": True, "committed_watermark": payload["high_watermark"]}
+
+    adapter = object.__new__(engine.MCMOTEngine)
+    adapter._engine = _Facade()
+    adapter._last_attempt_report = None
+    adapter._last_successful_watermark = 0
+    store = TrajectoryStore(include_boxes=enabled)
     store.append_events([_event(s) for s in range(4)])
-    raw = SERIALIZE(_objects(store)["5"])
-    fields = ("camera_id", "local_id", "class_name", "local_trajectory", "local_boxes", "revision", "watermark")
-    snapshot = LocalTrajectorySnapshot.from_mapping(
-        {**{name: raw[name] for name in fields}, "observed_at": raw["last_observed_at"]}
-    )
-    assert snapshot.local_boxes == ((0, 1, 11, 21), (1, 2, 12, 22), (2, 3, 13, 23), (3, 4, 14, 24))
+    adapter.process_trajectory_snapshot(store.snapshot_since(0))
+
+    envelope = TrajectorySnapshotEnvelope.from_parts(**sent, captured_at=T0 + timedelta(seconds=10))
+
+    (snapshot,) = envelope.objects
+    assert [tuple(point) for point in snapshot.local_trajectory] == [
+        (T0 + timedelta(seconds=i), i + 5.5, float(i + 21)) for i in range(4)
+    ]
+    boxes = ((0, 1, 11, 21), (1, 2, 12, 22), (2, 3, 13, 23), (3, 4, 14, 24))
+    assert snapshot.local_boxes == (boxes if enabled else None)
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, False), ("0", False), ("1", True)])
