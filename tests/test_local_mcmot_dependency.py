@@ -6,7 +6,7 @@ from importlib.metadata import distribution
 from mcmot import MCMOT
 
 
-EXPECTED_MCMOT_COMMIT = "9b0a04be1e79e02b382d7dbcb71c6b70bd9edfa5"
+EXPECTED_MCMOT_COMMIT = "37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9"
 
 
 def test_uv_loads_pinned_mcmot_batch_api():

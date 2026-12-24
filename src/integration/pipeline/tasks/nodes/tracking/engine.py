@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from itertools import islice, repeat
+import math
+from operator import attrgetter, is_, lt
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
@@ -14,6 +17,34 @@ from integration.api.trajectory_store import (
     normalize_utc_timestamp,
 )
 from integration.utils.paths import get_config_root
+
+
+def _is_canonical_trajectory(points: Any) -> bool:
+    """Return whether every point is already in the form sent to MCMOT.
+
+    The whole trajectory is resent every batch and the store has normalized it,
+    so all points are checked at once instead of one by one.  Only tuples of
+    tuples qualify because the caller hands them out without a copy.  Never
+    raises: anything else is left to the per-point code, which normalizes it or
+    reports the error.
+
+    Keep this out of ``trajectory_store``: the replay tool replaces ``datetime``
+    there, which would make the exact type checks fail.
+    """
+    if type(points) is not tuple or not points:
+        return False
+    if not all(map(is_, map(type, points), repeat(tuple))) or set(map(len, points)) != {3}:
+        return False
+    timestamps, xs, ys = zip(*points)
+    return (
+        all(map(is_, map(type, timestamps), repeat(datetime)))
+        and all(map(is_, map(attrgetter("tzinfo"), timestamps), repeat(timezone.utc)))
+        and all(map(lt, timestamps, islice(timestamps, 1, None)))
+        and all(map(is_, map(type, xs), repeat(float)))
+        and all(map(is_, map(type, ys), repeat(float)))
+        and all(map(math.isfinite, xs))
+        and all(map(math.isfinite, ys))
+    )
 
 
 @dataclass
@@ -192,37 +223,41 @@ class MCMOTEngine:
                 path="snapshot.class_name",
             )
 
-        local_trajectory = []
-        previous_timestamp: datetime | None = None
-        for index, point in enumerate(getattr(obj, "local_trajectory", ())):
-            if not isinstance(point, Sequence) or len(point) != 3:
-                raise TimestampContractError(
-                    "trajectory point must be [timestamp, x, y]",
-                    path=f"snapshot.local_trajectory[{index}]",
-                )
-            timestamp = normalize_utc_timestamp(
-                point[0],
-                path=f"snapshot.local_trajectory[{index}][0]",
-            )
-            assert timestamp is not None
-            if previous_timestamp is not None and timestamp <= previous_timestamp:
-                raise TrajectoryContractError(
-                    "trajectory timestamps must be strictly increasing",
+        points = getattr(obj, "local_trajectory", ())
+        if _is_canonical_trajectory(points):
+            local_trajectory = points
+        else:
+            local_trajectory = []
+            previous_timestamp: datetime | None = None
+            for index, point in enumerate(points):
+                if not isinstance(point, Sequence) or len(point) != 3:
+                    raise TimestampContractError(
+                        "trajectory point must be [timestamp, x, y]",
+                        path=f"snapshot.local_trajectory[{index}]",
+                    )
+                timestamp = normalize_utc_timestamp(
+                    point[0],
                     path=f"snapshot.local_trajectory[{index}][0]",
                 )
-            local_trajectory.append(
-                [
-                    timestamp,
-                    point[1],
-                    point[2],
-                ]
-            )
-            previous_timestamp = timestamp
-        if not local_trajectory:
-            raise TimestampContractError(
-                "trajectory must be non-empty",
-                path="snapshot.local_trajectory",
-            )
+                assert timestamp is not None
+                if previous_timestamp is not None and timestamp <= previous_timestamp:
+                    raise TrajectoryContractError(
+                        "trajectory timestamps must be strictly increasing",
+                        path=f"snapshot.local_trajectory[{index}][0]",
+                    )
+                local_trajectory.append(
+                    [
+                        timestamp,
+                        point[1],
+                        point[2],
+                    ]
+                )
+                previous_timestamp = timestamp
+            if not local_trajectory:
+                raise TimestampContractError(
+                    "trajectory must be non-empty",
+                    path="snapshot.local_trajectory",
+                )
 
         def optional_timestamp(field_name: str) -> datetime | None:
             return normalize_utc_timestamp(
@@ -230,6 +265,10 @@ class MCMOTEngine:
                 path=f"snapshot.{field_name}",
                 required=False,
             )
+
+        # Sent only when the store keeps boxes: older MCMOT versions reject the field.
+        local_boxes = getattr(obj, "local_boxes", None)
+        boxes_field = {} if local_boxes is None else {"local_boxes": local_boxes}
 
         return {
             "camera_id": getattr(obj, "camera_id", metadata.get("camera_id")),
@@ -247,6 +286,7 @@ class MCMOTEngine:
                 path="snapshot.timestamp",
             ),
             "local_trajectory": local_trajectory,
+            **boxes_field,
             "revision": int(getattr(obj, "revision", 0)),
             "watermark": int(getattr(obj, "watermark", getattr(obj, "last_watermark", 0)) or 0),
             "metadata": metadata,

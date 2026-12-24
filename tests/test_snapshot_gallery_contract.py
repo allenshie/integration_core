@@ -38,7 +38,7 @@ def test_trajectory_snapshot_excludes_external_global_id_annotation():
 
     assert "global_id" not in payload
     assert "global_id" not in payload["metadata"]
-    assert payload["local_trajectory"] == [[timestamp, 5.0, 10.0]]
+    assert [list(point) for point in payload["local_trajectory"]] == [[timestamp, 5.0, 10.0]]
 
 
 def test_app_serializer_rejects_mixed_naive_trajectory_before_mcmot():
@@ -167,7 +167,7 @@ def test_unacknowledged_expired_snapshot_remains_serializable_for_retry():
     snapshot = store.snapshot_since(0)
     payload = MCMOTEngine._serialize_trajectory_object(snapshot.objects[0])
 
-    assert payload["local_trajectory"] == [[base, 5.0, 10.0]]
+    assert [list(point) for point in payload["local_trajectory"]] == [[base, 5.0, 10.0]]
 
 
 def test_app_adapter_preserves_attempt_report_as_opaque_result():

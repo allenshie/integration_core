@@ -129,6 +129,8 @@ class TrajectoryObject:
     latest_feature: Any
     last_watermark: int
     watermark: int
+    # One box per trajectory point; None unless the store keeps them.
+    local_boxes: tuple[BBox, ...] | None = None
 
     @property
     def state(self) -> LifecycleState:
@@ -187,6 +189,8 @@ class _TrajectoryState:
     latest_score: float | None
     latest_feature: Any
     last_watermark: int
+    # Boxes of ``local_trajectory``, same length; None unless the store keeps them.
+    local_boxes: deque[BBox] | None = None
 
 
 class TrajectoryStore:
@@ -196,6 +200,8 @@ class TrajectoryStore:
     ``max_points`` is only a safety cap.  Object record retention is managed
     independently by :meth:`sweep`; acknowledgement advances the consumer
     watermark and never removes object state.
+    ``include_boxes`` also keeps the box of every retained point, which MCMOT
+    needs for ``policies.continuity.edge_cut``.
     """
 
     def __init__(
@@ -209,6 +215,7 @@ class TrajectoryStore:
         expire_after_seconds: float = 30.0,
         remove_after_seconds: float = 60.0,
         max_removed_records: int = 1024,
+        include_boxes: bool = False,
     ) -> None:
         if retention is not None:
             # ``retention`` was the old fixed-point API.  Keep it as a
@@ -248,6 +255,7 @@ class TrajectoryStore:
         self._expire_after_seconds = float(expire_after_seconds)
         self._remove_after_seconds = float(remove_after_seconds)
         self._max_removed_records = max_removed_records
+        self._include_boxes = bool(include_boxes)
         self._lock = RLock()
         self._objects: dict[ObjectKey, _TrajectoryState] = {}
         self._removed: deque[tuple[ObjectKey, Any]] = deque(maxlen=max_removed_records)
@@ -360,12 +368,15 @@ class TrajectoryStore:
                 latest_score=event.score,
                 latest_feature=deepcopy(event.feature),
                 last_watermark=0,
+                local_boxes=deque(maxlen=self._max_points) if self._include_boxes else None,
             )
             self._objects[key] = state
 
         point = self.point_from_bbox(event.bbox)
         state.revision += 1
         state.local_trajectory.append((event.timestamp, point[0], point[1]))
+        if state.local_boxes is not None:
+            state.local_boxes.append(event.bbox)
         self._prune_trajectory(state, event.timestamp)
         state.class_name = event.class_name
         if state.first_seen_at is None:
@@ -568,22 +579,18 @@ class TrajectoryStore:
         if not isinstance(current_timestamp, datetime):
             return
         cutoff = current_timestamp - timedelta(seconds=self._retention_seconds)
-        retained = [
-            point
-            for point in state.local_trajectory
-            if not isinstance(point[0], datetime) or point[0] >= cutoff
-        ]
+        points = state.local_trajectory
         # A failed MCMOT attempt leaves the object's revision unacknowledged
         # for retry.  Keep the latest real point as retry evidence even when
         # the normal time window has expired; the deque maxlen still bounds
         # memory usage and acknowledged records retain normal pruning.
-        if (
-            state.last_watermark > self._acknowledged_watermark
-            and not retained
-            and state.local_trajectory
-        ):
-            retained = [state.local_trajectory[-1]]
-        state.local_trajectory = deque(retained, maxlen=self._max_points)
+        keep = 1 if state.last_watermark > self._acknowledged_watermark else 0
+        # Timestamps are strictly increasing, so only the oldest points go.
+        while len(points) > keep and points[0][0] < cutoff:
+            points.popleft()
+        if state.local_boxes is not None:
+            while len(state.local_boxes) > len(points):
+                state.local_boxes.popleft()
 
     @staticmethod
     def _now() -> datetime:
@@ -807,6 +814,7 @@ class TrajectoryStore:
             latest_feature=deepcopy(state.latest_feature),
             last_watermark=state.last_watermark,
             watermark=state.last_watermark,
+            local_boxes=None if state.local_boxes is None else tuple(state.local_boxes),
         )
 
 

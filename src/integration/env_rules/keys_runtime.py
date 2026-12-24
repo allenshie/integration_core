@@ -45,6 +45,7 @@ SPECS = (
     entry("TRAJECTORY_EXPIRE_AFTER_SECONDS", "float", "F", "30"),
     entry("TRAJECTORY_GRACE_AFTER_SECONDS", "float", "F", "15"),
     entry("TRAJECTORY_IDLE_AFTER_SECONDS", "float", "F", "5"),
+    entry("TRAJECTORY_INCLUDE_BOXES", "bool", "F", "0"),
     entry("TRAJECTORY_MAX_POINTS", "int", "F", "4096"),
     entry("TRAJECTORY_MAX_REMOVED_RECORDS", "int", "F", "1024"),
     entry("TRAJECTORY_REMOVE_AFTER_SECONDS", "float", "F", "60"),

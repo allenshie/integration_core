@@ -91,8 +91,15 @@ edge 事件寫入的軌跡資料（`TrajectoryStore`）的保留與生命週期�
 | `TRAJECTORY_EXPIRE_AFTER_SECONDS` | `30` | 物件多久沒有更新轉為 expired。 |
 | `TRAJECTORY_REMOVE_AFTER_SECONDS` | `60` | 物件多久沒有更新後移除。 |
 | `TRAJECTORY_MAX_REMOVED_RECORDS` | `1024` | 保留多少筆已移除物件的紀錄。 |
+| `TRAJECTORY_INCLUDE_BOXES` | `0` | 保留每個軌跡點的偵測框，並一起送給 MCMOT。MCMOT 設定開啟 `policies.continuity.edge_cut` 時需要。 |
 
 四個生命週期門檻不能是負數，而且要 idle ≤ grace ≤ expire ≤ remove；`TRAJECTORY_RETENTION_SECONDS`、`TRAJECTORY_MAX_POINTS`、`TRAJECTORY_MAX_REMOVED_RECORDS` 必須大於 0。不符合時啟動失敗。
+
+**`TRAJECTORY_INCLUDE_BOXES` 的開關順序：**
+
+- MCMOT 需為 `37c4c2e` 以上才可開啟。舊版 MCMOT 不認得偵測框欄位，會拒收每個物件，結果是完全沒有全域編號，而且程式不會停止。
+- 升級時最後開啟；退回舊版時最先關閉。
+- 設定檔已開啟 `edge_cut` 但沒有開啟這個變數時，不會報錯，只是畫面邊緣的切斷沒有作用。
 
 ## 全域地圖視覺化（可選）
 
@@ -340,7 +347,7 @@ edge 事件接收與 phase 廣播一般用相同的協定；只有特殊整合�
 
 **只警告，不擋啟動**，也不影響 `/status`、`/healthz` 與 `INTEGRATION_HEALTH_EXIT_ON_FAILURE`。原本就會讓啟動失敗的值照舊失敗，檢查的警告會先出現在 log 裡，看得出是哪個鍵：
 
-- 載入設定時轉成數字的鍵：`MQTT_PORT`、`MQTT_QOS`、`PHASE_HEARTBEAT_SECONDS`、`PHASE_HTTP_TIMEOUT_SECONDS`、`EDGE_EVENT_PORT`、`EDGE_EVENT_MAX_AGE`、`EDGE_EVENT_DEDUP_TTL_SECONDS`、`EDGE_EVENT_DEDUP_MAX_ENTRIES`、`LOOP_INTERVAL_SECONDS`、`RETRY_BACKOFF_SECONDS`、`PIPELINE_SUMMARY_INTERVAL_SECONDS`、`NON_WORKING_IDLE_SECONDS`、`TRAJECTORY_*`。這些鍵寫成空白（`KEY=`）也會失敗，不會用預設值。
+- 載入設定時轉成數字的鍵：`MQTT_PORT`、`MQTT_QOS`、`PHASE_HEARTBEAT_SECONDS`、`PHASE_HTTP_TIMEOUT_SECONDS`、`EDGE_EVENT_PORT`、`EDGE_EVENT_MAX_AGE`、`EDGE_EVENT_DEDUP_TTL_SECONDS`、`EDGE_EVENT_DEDUP_MAX_ENTRIES`、`LOOP_INTERVAL_SECONDS`、`RETRY_BACKOFF_SECONDS`、`PIPELINE_SUMMARY_INTERVAL_SECONDS`、`NON_WORKING_IDLE_SECONDS`、`TRAJECTORY_*`（布林鍵 `TRAJECTORY_INCLUDE_BOXES` 除外）。這些鍵寫成空白（`KEY=`）也會失敗，不會用預設值。
 - `INTEGRATION_HEALTH_*` 的數字與 service（見[smart_health 回報](#smart_health-回報)）；這些鍵空白時用預設值。
 - `INTEGRATION_HEALTH_SERVER_ENABLED` 開啟時，`INTEGRATION_HEALTH_SERVER_PORT` 與三個 `INTEGRATION_HEALTH_*_SECONDS` 逾時。
 - 條件式必填的路徑：`MCMOT_ENABLED` 開啟時的兩個 MCMOT 設定檔、`GLOBAL_MAP_VIS_ENABLED` 開啟時的 `GLOBAL_MAP_VIS_CONFIG_PATH`。

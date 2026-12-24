@@ -119,6 +119,7 @@ def build_context(config: AppConfig) -> TaskContext:
             expire_after_seconds=trajectory_config.expire_after_seconds,
             remove_after_seconds=trajectory_config.remove_after_seconds,
             max_removed_records=trajectory_config.max_removed_records,
+            include_boxes=trajectory_config.include_boxes,
         ),
     )
     return context

@@ -110,8 +110,8 @@ def test_key_counts_per_category() -> None:
     for spec in KEYS.values():
         counts[spec.category] = counts.get(spec.category, 0) + 1
 
-    assert counts == {"A": 2, "B": 2, "C": 24, "D": 17, "E": 7, "F": 32, "G": 6, "H": 21}
-    assert len(KEYS) == 111
+    assert counts == {"A": 2, "B": 2, "C": 24, "D": 17, "E": 7, "F": 33, "G": 6, "H": 21}
+    assert len(KEYS) == 112
 
 
 def test_legacy_names_point_to_current_keys() -> None:
@@ -264,6 +264,7 @@ values = {
     "TRAJECTORY_EXPIRE_AFTER_SECONDS": c.trajectory_store.expire_after_seconds,
     "TRAJECTORY_REMOVE_AFTER_SECONDS": c.trajectory_store.remove_after_seconds,
     "TRAJECTORY_MAX_REMOVED_RECORDS": c.trajectory_store.max_removed_records,
+    "TRAJECTORY_INCLUDE_BOXES": c.trajectory_store.include_boxes,
     "PHASE_BROADCAST_ENABLED": c.phase_messaging.enabled,
     "PHASE_TOPIC": c.phase_messaging.channel,
     "PHASE_HTTP_BASE_URL": c.phase_http.base_url,

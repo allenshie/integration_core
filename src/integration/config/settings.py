@@ -176,6 +176,8 @@ class TrajectoryStoreConfig:
     expire_after_seconds: float = float(os.getenv("TRAJECTORY_EXPIRE_AFTER_SECONDS", "30"))
     remove_after_seconds: float = float(os.getenv("TRAJECTORY_REMOVE_AFTER_SECONDS", "60"))
     max_removed_records: int = int(os.getenv("TRAJECTORY_MAX_REMOVED_RECORDS", "1024"))
+    # Keep and send per-point boxes for MCMOT ``policies.continuity.edge_cut``.
+    include_boxes: bool = _env_bool("TRAJECTORY_INCLUDE_BOXES", False)
 
 
 @dataclass
