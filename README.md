@@ -10,7 +10,7 @@
 - [Pipeline 排程設定](docs/CORE_WORKFLOW.md#pipeline-排程設定)
 - [pipeline_summary 輸出說明](docs/PIPELINE_SUMMARY.md)
 - [部署指南（Docker/K8s）](docs/DEPLOYMENT.md)
-- [MC-MOT 外部專案說明](https://github.com/ChenPingChen/MCMOT)
+- [MC-MOT 外部專案說明](https://github.com/allenshie/MCMOT)
 - [變更紀錄](CHANGELOG.md)
 
 ## 快速開始

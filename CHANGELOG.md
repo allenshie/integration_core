@@ -7,7 +7,7 @@
 ### 依賴
 
 - smart-workflow 改為 `aed9c8df0e7b09566628b4dfa6e2ef9bf073a916`（tag `v0.2.2`），並由它帶入 smart-health-record（PyPI，`>=0.2.0`）。
-- `requirements.txt` 和 `pyproject.toml` 一致：MCMOT 從 `20d4c93` 改為 `37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9`，並補上 `loguru>=0.7.3`。
+- `requirements.txt` 和 `pyproject.toml` 一致：MCMOT 從 `20d4c93` 改為 `c056c2c4c8d919384822041392612b1a87e44c90`，repo 搬到 `allenshie/MCMOT`（private，要有讀取權限），並補上 `loguru>=0.7.3`。
 - smart-workflow 0.2.1／0.2.2 的相容性差異：`HealthState` 的時間差改用 monotonic 時鐘；`MonitoringClient` 也攔截 `OSError`（例如逾時）。0.2.2 把 smart-health-record 的版本範圍改為 `>=0.2.0`（不設上限），程式沒有改變；smart-health-record 0.2.0 只新增外部節點相關的 API，沒有外部節點時 `/topology`、`/status` 的輸出和 0.1.1 相同。
 
 ### 新增
@@ -109,7 +109,7 @@
 
 ### 升級注意事項（smart_warehouse_app 等使用 integration_core 的 app）
 
-- **MCMOT 需先升級到 `37c4c2e`，才可開啟 `TRAJECTORY_INCLUDE_BOXES`**；舊版會拒收每個物件，沒有任何全域編號，而且程式不會停止。退回舊版時先關閉這個變數，再退回程式；MCMOT 設定檔也要一起退回，舊版不認得新的 `continuity` 設定，會啟動失敗。
+- **MCMOT 需先升級到舊 repo 的 `37c4c2e` 或 `allenshie/MCMOT` 的任一版本，才可開啟 `TRAJECTORY_INCLUDE_BOXES`**；舊版會拒收每個物件，沒有任何全域編號，而且程式不會停止。退回舊版時先關閉這個變數，再退回程式；MCMOT 設定檔也要一起退回，舊版不認得新的 `continuity` 設定，會啟動失敗。
 - MCMOT 的新功能預設關閉，但沿用舊設定檔時，輸出仍和 `9b0a04b` 不同；要得到預期結果需同時更新 MCMOT 設定檔。開啟 `edge_cut` 時，每台啟用的相機都要設定 `image_size`，否則 MCMOT 初始化失敗（見 `docs/ENV.md`「軌跡保存」）。
 - 健康回報預設開啟：判斷為無法恢復時程式會以代碼 70 結束。只想先觀察時設 `INTEGRATION_HEALTH_EXIT_ON_FAILURE=0`。
 - app 自己讀的環境變數要用 `integration.env_rules.register()` 註冊（前綴用 `register_prefixes()`），否則落在 integration_core 前綴內的鍵（例如 `PIPELINE_`、`INTEGRATION_`）會出現「不是程式認得的鍵」警告；只是警告，不影響執行。

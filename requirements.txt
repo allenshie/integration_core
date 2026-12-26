@@ -6,5 +6,5 @@ python-dotenv>=0.21.0
 loguru>=0.7.3
 paho-mqtt>=1.6.1
 git+https://github.com/allenshie/smart-workflow.git@aed9c8df0e7b09566628b4dfa6e2ef9bf073a916
-MCMOT @ git+ssh://git@github.com/ChenPingChen/MCMOT.git@37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9
+MCMOT @ git+ssh://git@github.com/allenshie/MCMOT.git@c056c2c4c8d919384822041392612b1a87e44c90
 smart-messaging-core==0.1.3

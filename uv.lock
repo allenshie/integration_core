@@ -99,7 +99,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "loguru", specifier = ">=0.7.3" },
-    { name = "mcmot", git = "ssh://git@github.com/ChenPingChen/MCMOT.git?rev=37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9" },
+    { name = "mcmot", git = "ssh://git@github.com/allenshie/MCMOT.git?rev=c056c2c4c8d919384822041392612b1a87e44c90" },
     { name = "numpy", specifier = "==1.26" },
     { name = "opencv-python", specifier = ">=4.11.0.86,<4.12.0" },
     { name = "paho-mqtt", specifier = ">=1.6.1" },
@@ -139,7 +139,7 @@ wheels = [
 [[package]]
 name = "mcmot"
 version = "0.1.0"
-source = { git = "ssh://git@github.com/ChenPingChen/MCMOT.git?rev=37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9#37c4c2e3b523f10a92f5554f0b5b732cb7ad9ba9" }
+source = { git = "ssh://git@github.com/allenshie/MCMOT.git?rev=c056c2c4c8d919384822041392612b1a87e44c90#c056c2c4c8d919384822041392612b1a87e44c90" }
 dependencies = [
     { name = "fastdtw" },
     { name = "loguru" },
