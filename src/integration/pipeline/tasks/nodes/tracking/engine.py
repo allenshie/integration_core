@@ -1,6 +1,7 @@
 """Adapter around the external MCMOT package."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import islice, repeat
@@ -85,6 +86,8 @@ class MCMOTEngine:
             getattr(self._engine, "last_successful_watermark", 0) or 0
         )
         self._last_attempt_report: Any | None = None
+        # global_id → 已放進 new_points 的最新一點時間
+        self._last_sent_at: Dict[Any, datetime] = {}
         camera_count = len(getattr(self.config, "cameras", []) or [])
         self._log.info(f"MC-MOT engine ready with {camera_count} cameras")
 
@@ -144,9 +147,10 @@ class MCMOTEngine:
             return raw_result
 
         if isinstance(raw_result, Mapping):
+            raw_globals = list(raw_result.get("global_objects") or [])
             result = MCMOTResult(
                 tracked_objects=self._serialize_batch_tracked(raw_result.get("tracked_objects") or []),
-                global_objects=self._serialize_batch_global(raw_result.get("global_objects") or []),
+                global_objects=self._serialize_batch_global(raw_globals),
                 success=bool(raw_result.get("success", False)),
                 matching_performed=bool(raw_result.get("matching_performed", False)),
                 committed_watermark=raw_result.get("committed_watermark"),
@@ -157,9 +161,10 @@ class MCMOTEngine:
                 ),
             )
         else:
+            raw_globals = list(getattr(raw_result, "global_objects", None) or [])
             result = MCMOTResult(
                 tracked_objects=self._serialize_batch_tracked(getattr(raw_result, "tracked_objects", []) or []),
-                global_objects=self._serialize_batch_global(getattr(raw_result, "global_objects", []) or []),
+                global_objects=self._serialize_batch_global(raw_globals),
                 success=bool(getattr(raw_result, "success", False)),
                 matching_performed=bool(getattr(raw_result, "matching_performed", False)),
                 committed_watermark=getattr(raw_result, "committed_watermark", None),
@@ -172,6 +177,9 @@ class MCMOTEngine:
             )
 
         self._last_attempt_report = result.attempt_report
+
+        if result.success and result.matching_performed:
+            self._attach_new_points(raw_globals, result.global_objects)
 
         if result.success and result.committed_watermark is not None:
             self._last_successful_watermark = max(
@@ -207,6 +215,27 @@ class MCMOTEngine:
             else:
                 serialized.append(self._serialize_global(item))
         return serialized
+
+    def _attach_new_points(self, raw_globals: List[Any], serialized: List[Dict[str, Any]]) -> None:
+        """在每個 global 加上 ``new_points``：上次配對成功之後新增的軌跡點，由舊到新，沒有新點時為空清單。
+
+        只在配對成功時呼叫；失敗或未到配對時間的那一輪不更新已送出時間，點會併入下一次成功的輪次。
+        MCMOT 只在 global 軌跡尾端加入較晚的點（嚴格遞增），所以用時間就能分出新點，成本只與新點數有關。
+        mapping 形式的 global（只保留最後一點）不加這個欄位。
+        """
+        # 只留現存 global 的時間：MCMOT 移除的 global_id 不會再使用。
+        sent_times: Dict[Any, datetime] = {}
+        for raw, payload in zip(raw_globals, serialized):
+            if isinstance(raw, Mapping):
+                continue
+            trajectory = getattr(raw, "trajectory", None) or []
+            global_id = getattr(raw, "global_id", None)
+            sent_at = self._last_sent_at.get(global_id)
+            start = 0 if sent_at is None else bisect_right(trajectory, sent_at, key=lambda point: point[0])
+            payload["new_points"] = [self._serialize_point(point) for point in trajectory[start:]]
+            if trajectory:
+                sent_times[global_id] = trajectory[-1][0]
+        self._last_sent_at = sent_times
 
     @staticmethod
     def _serialize_trajectory_object(obj: Any) -> Dict[str, Any]:
@@ -336,6 +365,7 @@ class MCMOTEngine:
     def _serialize_global(self, obj: Any) -> Dict[str, Any]:
         # 【重要節點：只轉換最後一點】下游（formatting、全域地圖、matching broadcast 與其錄製）
         # 只讀取 trajectory[-1]；只轉換最後一點，成本不隨 MCMOT global 軌跡長度成長。
+        # 需要整段新軌跡的下游改讀 new_points（見 _attach_new_points）。
         trajectory = getattr(obj, "trajectory", []) or []
         update_time = getattr(obj, "update_time", None)
         return {

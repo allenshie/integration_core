@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -246,6 +246,95 @@ def test_mapping_global_objects_keep_only_the_latest_trajectory_point(monkeypatc
         {"global_id": "g-2"},
     ]
     assert len(original["trajectory"]) == 2  # 不修改 MCMOT 回傳的資料
+
+
+_T0 = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _points(*seconds: float) -> list[tuple[datetime, float, float]]:
+    return [(_T0 + timedelta(seconds=second), second, second + 100.0) for second in seconds]
+
+
+class _BatchEngine:
+    """Fake MCMOT returning one prepared batch result per call."""
+
+    config = SimpleNamespace(cameras=[])
+    last_successful_watermark = 0
+
+    def __init__(self) -> None:
+        self.result: SimpleNamespace | None = None
+
+    def process_trajectory_snapshot(self, *, objects, high_watermark):  # noqa: ANN001
+        return self.result
+
+    def get_all_global_objects(self):
+        return self.result.global_objects
+
+
+def _run_batch(engine: MCMOTEngine, tracks: dict[int, list], **flags) -> dict[int, list]:  # noqa: ANN003
+    """Run one batch and return ``{global_id: seconds of new_points}``."""
+    engine._engine.result = SimpleNamespace(
+        tracked_objects=[],
+        global_objects=[
+            SimpleNamespace(global_id=key, class_name="car", camera_id="cam01", trajectory=track, update_time=_T0)
+            for key, track in tracks.items()
+        ],
+        success=flags.get("success", True),
+        matching_performed=flags.get("matching_performed", True),
+        committed_watermark=None,
+        reason=None,
+    )
+    result = engine.process_trajectory_snapshot(SimpleNamespace(objects=(), high_watermark=0))
+    return {
+        item["global_id"]: [point["x"] for point in item["new_points"]]
+        for item in result.global_objects
+        if "new_points" in item
+    }
+
+
+@pytest.fixture
+def batch_engine(monkeypatch) -> MCMOTEngine:  # noqa: ANN001
+    fake = _BatchEngine()
+    monkeypatch.setattr(MCMOTEngine, "_initialize_engine", lambda self, *_args: fake)
+    return MCMOTEngine("/tmp/tracking.yaml", "/tmp/camera.yaml")
+
+
+def test_new_points_contain_only_points_since_the_previous_batch(batch_engine) -> None:  # noqa: ANN001
+    assert _run_batch(batch_engine, {1: _points(0.0, 0.5)}) == {1: [0.0, 0.5]}
+    assert _run_batch(batch_engine, {1: _points(0.0, 0.5, 1.0, 1.5), 2: _points(1.2)}) == {1: [1.0, 1.5], 2: [1.2]}
+    assert _run_batch(batch_engine, {1: _points(0.0, 0.5, 1.0, 1.5), 2: _points(1.2, 2.2)}) == {1: [], 2: [2.2]}
+
+
+def test_new_points_use_the_same_format_as_the_latest_point(batch_engine) -> None:  # noqa: ANN001
+    _run_batch(batch_engine, {})
+    batch_engine._engine.result.global_objects = [
+        SimpleNamespace(global_id=1, class_name="car", camera_id="cam01", trajectory=_points(0.0, 0.5), update_time=_T0)
+    ]
+    result = batch_engine.process_trajectory_snapshot(SimpleNamespace(objects=(), high_watermark=0))
+
+    item = result.global_objects[0]
+    assert item["new_points"][0] == {"timestamp": "2026-01-01T12:00:00Z", "x": 0.0, "y": 100.0}
+    assert item["trajectory"] == item["new_points"][-1:]
+
+
+@pytest.mark.parametrize("flags", [{"success": False}, {"matching_performed": False}])
+def test_points_of_an_unfinished_batch_are_sent_with_the_next_one(batch_engine, flags) -> None:  # noqa: ANN001
+    _run_batch(batch_engine, {1: _points(0.0)})
+    assert _run_batch(batch_engine, {1: _points(0.0, 1.0)}, **flags) == {}
+    assert _run_batch(batch_engine, {1: _points(0.0, 1.0, 2.0)}) == {1: [1.0, 2.0]}
+
+
+def test_reading_globals_between_batches_does_not_consume_points(batch_engine) -> None:  # noqa: ANN001
+    _run_batch(batch_engine, {1: _points(0.0)})
+    batch_engine._engine.result.global_objects[0].trajectory = _points(0.0, 1.0)
+    assert "new_points" not in batch_engine.get_all_global_objects()[0]
+    assert _run_batch(batch_engine, {1: _points(0.0, 1.0)}) == {1: [1.0]}
+
+
+def test_sent_times_of_gone_globals_are_dropped(batch_engine) -> None:  # noqa: ANN001
+    _run_batch(batch_engine, {1: _points(0.0), 2: _points(0.0)})
+    _run_batch(batch_engine, {2: _points(0.0)})
+    assert set(batch_engine._last_sent_at) == {2}
 
 
 def test_mcmot_task_initializes_engine_from_external_module(monkeypatch) -> None:

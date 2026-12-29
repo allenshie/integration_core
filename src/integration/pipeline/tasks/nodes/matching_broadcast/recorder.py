@@ -47,7 +47,10 @@ def build_matching_broadcast_records(
     """Build one observation record per camera frame in the batch."""
 
     tracked_by_camera = _group_tracked_by_camera(batch.tracked_objects)
-    global_objects = [dict(item) for item in batch.global_objects]
+    # new_points 只給 format 使用；每個相機的紀錄都會重複 global_objects，不寫入以免檔案變大。
+    global_objects = [
+        {key: value for key, value in item.items() if key != "new_points"} for item in batch.global_objects
+    ]
     records: list[dict[str, Any]] = []
 
     for event in edge_events:

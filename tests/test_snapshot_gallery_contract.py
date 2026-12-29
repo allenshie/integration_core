@@ -148,6 +148,7 @@ def test_valid_app_snapshot_reaches_mcmot_with_utc_aware_times():
     engine = MCMOTEngine.__new__(MCMOTEngine)
     engine._engine = _TypedMCMOT()
     engine._last_successful_watermark = 0
+    engine._last_sent_at = {}
 
     result = engine.process_trajectory_snapshot(snapshot)
 
@@ -188,6 +189,7 @@ def test_app_adapter_preserves_attempt_report_as_opaque_result():
     engine = MCMOTEngine.__new__(MCMOTEngine)
     engine._engine = _TypedMCMOT()
     engine._last_successful_watermark = 0
+    engine._last_sent_at = {}
     snapshot = SimpleNamespace(objects=(), high_watermark=7)
 
     result = engine.process_trajectory_snapshot(snapshot)

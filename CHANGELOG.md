@@ -12,6 +12,7 @@
 
 ### 新增
 
+- **全域物件新增 `new_points`：** 配對成功的那一輪，`mc_mot_global_objects` 的每個物件多帶上次配對成功之後新增的軌跡點（`timestamp`、`x`、`y`，由舊到新；沒有新點時為空清單）。物件第一次出現時會包含 MCMOT 已保留的整段軌跡。`trajectory` 仍只有最後一點，全域地圖與 matching broadcast 不變，錄製檔不寫入 `new_points`。
 - **健康回報（預設開啟）：** pipeline 的每個節點都有燈號、原因與 metrics，定期寫健康摘要 log。節點、燈號的判讀與 log 格式見 `docs/HEALTH.md`。
   - MCMOT pipeline 的節點：`ingest`、`mcmot`、`matching`、`format`、`rules`、`dispatch`（lane `main`）；另有 `phase` 節點（lane `control`），只記錄 phase 的判斷與推播，不包含 pipeline。
   - 目前 phase 不使用的節點、`MCMOT_ENABLED=0` 時 `mcmot` 之後的節點，顯示為停用。
