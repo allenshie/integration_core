@@ -274,7 +274,17 @@ class TrajectoryStore:
         preflight and therefore do not consume a revision or watermark.
         """
 
-        normalized = [self._normalize_event(event) for event in events]
+        return self._append(events)
+
+    def _append(
+        self,
+        events: Iterable[DetectionEvent | Mapping[str, Any]],
+        *,
+        shared: Any = None,
+    ) -> int:
+        """Append events; ``shared`` is a value the store already owns a copy of."""
+
+        normalized = [self._normalize_event(event, shared=shared) for event in events]
         if not normalized:
             with self._lock:
                 return self._watermark
@@ -369,7 +379,7 @@ class TrajectoryStore:
                 latest_point=point,
                 ema_point=point,
                 latest_score=event.score,
-                latest_feature=deepcopy(event.feature),
+                latest_feature=event.feature,
                 last_watermark=0,
                 local_boxes=deque(maxlen=self._max_points) if self._include_boxes else None,
             )
@@ -388,14 +398,15 @@ class TrajectoryStore:
         state.last_updated_at = event.updated_at or self._now()
         state.lifecycle_state = "active"
         state.latest_timestamp = event.timestamp
-        state.latest_metadata = deepcopy(event.metadata)
+        # ``_normalize_event`` already detached both values from the caller.
+        state.latest_metadata = event.metadata
         state.latest_bbox = event.bbox
         state.latest_point = point
         # Keep the legacy field aligned to the latest raw point.  No EMA is
         # applied, so raw trajectory remains lossless.
         state.ema_point = point
         state.latest_score = event.score
-        state.latest_feature = deepcopy(event.feature)
+        state.latest_feature = event.feature
         state.last_watermark = self._watermark
 
     def sweep(
@@ -618,7 +629,7 @@ class TrajectoryStore:
 
     @classmethod
     def _normalize_event(
-        cls, event: DetectionEvent | Mapping[str, Any]
+        cls, event: DetectionEvent | Mapping[str, Any], *, shared: Any = None
     ) -> DetectionEvent:
         if isinstance(event, DetectionEvent):
             camera_id = event.camera_id
@@ -667,7 +678,7 @@ class TrajectoryStore:
         # legacy event from overriding a Gallery binding through metadata.
         metadata.pop("global_id", None)
         if timestamp is not None:
-            metadata.setdefault("timestamp", deepcopy(timestamp))
+            metadata.setdefault("timestamp", timestamp)
         return DetectionEvent(
             camera_id=str(camera_id),
             local_id=str(local_id),
@@ -677,7 +688,8 @@ class TrajectoryStore:
             score=float(score) if score is not None else None,
             feature=deepcopy(feature),
             updated_at=updated_at,
-            metadata=deepcopy(metadata),
+            # The memo leaves ``shared`` as is; everything else is detached from the caller.
+            metadata=deepcopy(metadata, {} if shared is None else {id(shared): shared}),
         )
 
     def append_edge_events(self, events: Iterable[Mapping[str, Any]]) -> int:
@@ -700,6 +712,12 @@ class TrajectoryStore:
             detections = event_data.pop("detections", None)
             if not detections:
                 continue
+            # One copy per edge event, shared by its detections.  The store never
+            # edits it and snapshots copy it again, so callers cannot see the sharing.
+            models = None
+            if event_data.get("models"):
+                # The top-level key is what ends up in ``latest_metadata``.
+                models = event_data["models"] = deepcopy(event_data["models"])
             for detection_index, detection in enumerate(detections):
                 if not isinstance(detection, Mapping):
                     camera_id = str(event.get("camera_id") or "<unknown>")
@@ -735,10 +753,10 @@ class TrajectoryStore:
                 merged["metadata"] = {
                     "session_id": event.get("session_id"),
                     "frame_seq": event.get("frame_seq"),
-                    "models": deepcopy(event.get("models") or []),
+                    "models": models or [],
                 }
                 try:
-                    self.append_events([merged])
+                    self._append([merged], shared=models)
                 except (TypeError, ValueError) as exc:
                     camera_id = str(event.get("camera_id") or "<unknown>")
                     LOGGER.warning(
