@@ -10,6 +10,10 @@
 - `requirements.txt` 和 `pyproject.toml` 一致：MCMOT 從 `20d4c93` 改為 `c056c2c4c8d919384822041392612b1a87e44c90`，repo 搬到 `allenshie/MCMOT`（private，要有讀取權限），並補上 `loguru>=0.7.3`。
 - smart-workflow 0.2.1／0.2.2 的相容性差異：`HealthState` 的時間差改用 monotonic 時鐘；`MonitoringClient` 也攔截 `OSError`（例如逾時）。0.2.2 把 smart-health-record 的版本範圍改為 `>=0.2.0`（不設上限），程式沒有改變；smart-health-record 0.2.0 只新增外部節點相關的 API，沒有外部節點時 `/topology`、`/status` 的輸出和 0.1.1 相同。
 
+### 效能
+
+- edge 事件寫入軌跡庫時移除重複的 `deepcopy`：`models` 每個事件只複製一次，同事件的偵測共用；快照內容不變。
+
 ### 新增
 
 - **全域物件新增 `new_points`：** 配對成功的那一輪，`mc_mot_global_objects` 的每個物件多帶上次配對成功之後新增的軌跡點（`timestamp`、`x`、`y`，由舊到新；沒有新點時為空清單）。物件第一次出現時會包含 MCMOT 已保留的整段軌跡。`trajectory` 仍只有最後一點，全域地圖與 matching broadcast 不變，錄製檔不寫入 `new_points`。
